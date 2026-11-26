@@ -427,11 +427,11 @@ func TestInstanceNamesAndDigest(t *testing.T) {
 
 func TestHostRegex(t *testing.T) {
 	app := &shpyrdv1.App{Spec: shpyrdv1.AppSpec{Domains: []string{"a.example.test", "b.example.test"}}}
-	if got := hostRegex(app); got != `a\\.example\\.test|b\\.example\\.test` {
+	if got := hostRegex(appHosts(app)); got != `a\\.example\\.test|b\\.example\\.test` {
 		t.Errorf("hostRegex = %q", got)
 	}
 	app = &shpyrdv1.App{Status: shpyrdv1.AppStatus{URL: "https://c.example.test:8443"}}
-	if got := hostRegex(app); got != `c\\.example\\.test` {
+	if got := hostRegex(appHosts(app)); got != `c\\.example\\.test` {
 		t.Errorf("hostRegex from URL = %q", got)
 	}
 }

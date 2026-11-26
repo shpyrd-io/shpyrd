@@ -1,25 +1,31 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	kubefake "k8s.io/client-go/kubernetes/fake"
 	clienttesting "k8s.io/client-go/testing"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	shpyrdv1 "github.com/shpyrd-io/shpyrd/api/v1alpha1"
+	"github.com/shpyrd-io/shpyrd/pkg/store"
 )
 
 // fakeSeries is one Prometheus result series.
@@ -1441,4 +1447,194 @@ func TestMetricsByProcessReferenceCountsEveryInstance(t *testing.T) {
 			t.Errorf("instance %q reference = %v, want %v: one instance, one size", sr.Name, sr.Reference, shareds)
 		}
 	}
+}
+
+// The hosts a project's ingress charts select are the ones it may serve
+// (shpyrd-spec-004): a host that is not valid, belongs to the platform, is
+// owned by another workspace, is held by another project or cannot be
+// judged is left out, and the response is the same otherwise.
+
+const entitledHost = "keep.example.net"
+
+// ingressMatchers are the host regexes of the ingress queries the fake
+// Prometheus received, unquoted.
+func ingressMatchers(t *testing.T, rec *fakeRecorder) []string {
+	t.Helper()
+	var out []string
+	for _, q := range rec.Queries() {
+		if !strings.Contains(q, "nginx_ingress_controller") {
+			continue
+		}
+		i := strings.Index(q, "host=~") + len("host=~")
+		lit, err := strconv.QuotedPrefix(q[i:])
+		if err != nil {
+			t.Fatalf("no string literal in %q: %v", q, err)
+		}
+		expr, err := strconv.Unquote(lit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, expr)
+	}
+	if len(out) == 0 {
+		t.Fatal("no ingress query was sent")
+	}
+	return out
+}
+
+func matcherMatches(t *testing.T, expr, host string) bool {
+	t.Helper()
+	re, err := regexp.Compile("^(?:" + expr + ")$")
+	if err != nil {
+		t.Fatalf("matcher %q: %v", expr, err)
+	}
+	return re.MatchString(host)
+}
+
+// shopMetricsAt serves beta's project "shop" holding domains and returns
+// what the fake Prometheus received.
+func shopMetricsAt(t *testing.T, f *ownershipFixture, domains ...string) (*fakeRecorder, string) {
+	t.Helper()
+	prom, rec := newFakeProm(t)
+	f.s.prom = prom
+	shop := f.app(t, "beta", "shop")
+	shop.Spec.Domains = domains
+	if err := f.cr.Update(context.Background(), shop); err != nil {
+		t.Fatal(err)
+	}
+	resp := f.beta(t, "GET", "/api/projects/shop/metrics?range=1h", "")
+	if resp.Code != http.StatusOK {
+		t.Fatalf("metrics = %d %s", resp.Code, resp.Body.String())
+	}
+	for _, sub := range []string{"container_memory_working_set_bytes", "kube_deployment_status_replicas_available"} {
+		if !rec.Queried(sub) {
+			t.Errorf("the chart of %s was not queried", sub)
+		}
+	}
+	for _, name := range []string{"alpha", "taken.example.org", "routed", "other"} {
+		if strings.Contains(resp.Body.String(), name) {
+			t.Errorf("the response names %q: %s", name, resp.Body.String())
+		}
+	}
+	return rec, resp.Body.String()
+}
+
+func TestMetricsHostsLeftOut(t *testing.T) {
+	cases := []struct {
+		name  string
+		hosts []string
+	}{
+		{"a not a valid hostname", []string{"bad_host.example.net", "*.example.net", "a b.example.net", "x.example.net:8443"}},
+		{"b platform names", []string{"console.example.org", "platform.example.org", "auth.platform.example.org", "x.apps.example.org", betaAt, "localhost"}},
+		{"c another workspace owns it", []string{"example.com", "a.b.example.com", alphaMoved}},
+		{"d held by another project", []string{"taken.example.org", "routed.example.org", "other.example.net"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newOwnershipFixture(t)
+			rec, _ := shopMetricsAt(t, f, append([]string{entitledHost}, tc.hosts...)...)
+			for _, expr := range ingressMatchers(t, rec) {
+				if !matcherMatches(t, expr, entitledHost) {
+					t.Errorf("%q does not hold the entitled host", expr)
+				}
+				for _, h := range tc.hosts {
+					if matcherMatches(t, expr, canonicalHost(h)) {
+						t.Errorf("%q holds %q", expr, h)
+					}
+				}
+			}
+		})
+	}
+}
+
+// A host whose owner cannot be read is left out, the others stay.
+func TestMetricsHostWithUnreadOwnerLeftOut(t *testing.T) {
+	f := newOwnershipFixture(t)
+	f.s.store = &unreadHostStore{Store: f.s.store, host: "unread.example.net"}
+	rec, _ := shopMetricsAt(t, f, entitledHost, "unread.example.net")
+	for _, expr := range ingressMatchers(t, rec) {
+		if !matcherMatches(t, expr, entitledHost) || matcherMatches(t, expr, "unread.example.net") {
+			t.Errorf("matcher %q", expr)
+		}
+	}
+}
+
+// When the holders cannot be listed no host is taken to be free.
+func TestMetricsHostsWithUnreadHoldersLeftOut(t *testing.T) {
+	f := newOwnershipFixture(t)
+	f.s.apps = interceptor.NewClient(f.cr.(client.WithWatch), interceptor.Funcs{
+		List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+			if _, ok := list.(*networkingv1.IngressList); ok {
+				return errStoreDown
+			}
+			return c.List(ctx, list, opts...)
+		},
+	})
+	rec, _ := shopMetricsAt(t, f, entitledHost, "free.example.org")
+	for _, expr := range ingressMatchers(t, rec) {
+		for _, h := range []string{entitledHost, "free.example.org"} {
+			if matcherMatches(t, expr, h) {
+				t.Errorf("%q holds %q although the holders were not read", expr, h)
+			}
+		}
+	}
+}
+
+func TestMetricsEntitledHostsAreTheMatcher(t *testing.T) {
+	f := newOwnershipFixture(t)
+	rec, _ := shopMetricsAt(t, f, "Zed.Example.Net.", entitledHost, "a.example.net", "zed.example.net")
+	for _, expr := range ingressMatchers(t, rec) {
+		if expr != `zed\.example\.net|keep\.example\.net|a\.example\.net` {
+			t.Errorf("matcher = %q, want exactly the three hosts, in canonical form", expr)
+		}
+	}
+}
+
+// With every custom domain left out nothing is charted: not the domains and
+// not another host.
+func TestMetricsEveryDomainLeftOutMatchesNothing(t *testing.T) {
+	f := newOwnershipFixture(t)
+	rec, _ := shopMetricsAt(t, f, "example.com", "taken.example.org")
+	for _, expr := range ingressMatchers(t, rec) {
+		if expr != "^$" {
+			t.Errorf("matcher = %q, want one that matches no host", expr)
+		}
+	}
+}
+
+// A project with no custom domains charts the host of its own address.
+func TestMetricsStatusURLHost(t *testing.T) {
+	prom, rec := newFakeProm(t)
+	s, _ := newTestServer(t, prom, []client.Object{metricsApp()})
+	getMetrics(t, s, "?range=1h")
+	for _, expr := range ingressMatchers(t, rec) {
+		if expr != `shop\.example\.test` {
+			t.Errorf("matcher = %q, want the host of status.url alone", expr)
+		}
+	}
+}
+
+// An App whose workspace has no record is judged as the default workspace's.
+func TestMetricsHostsOfAProjectWithoutAWorkspaceRecord(t *testing.T) {
+	f := newOwnershipFixture(t)
+	app := f.app(t, "beta", "shop").DeepCopy()
+	app.Labels = map[string]string{shpyrdv1.LabelWorkspace: "ghost"}
+	app.Spec.Domains = []string{"free.example.org", "example.com"} // example.com is alpha's
+	got := f.s.hostsToChart(context.Background(), app)
+	if strings.Join(got, ",") != "free.example.org" {
+		t.Errorf("hosts = %v, want the free one alone", got)
+	}
+}
+
+// unreadHostStore fails the ownership lookup of one host.
+type unreadHostStore struct {
+	store.Store
+	host string
+}
+
+func (u *unreadHostStore) WorkspaceByAddress(ctx context.Context, address string) (*store.Workspace, error) {
+	if address == u.host {
+		return nil, errStoreDown
+	}
+	return u.Store.WorkspaceByAddress(ctx, address)
 }

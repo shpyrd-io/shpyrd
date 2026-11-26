@@ -3,6 +3,7 @@ package api
 import (
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 
 	shpyrdv1 "github.com/shpyrd-io/shpyrd/api/v1alpha1"
@@ -41,11 +42,14 @@ func (o metricsOptions) byInstance() bool { return o.By == "instance" }
 // chartQueries defines the app dashboard, modelled on what Heroku, Fly,
 // Render and Railway show: throughput by status class, response time
 // percentiles, instance count, CPU and memory per process type, network.
-func chartQueries(app *shpyrdv1.App, opts metricsOptions) []chartQuery {
-	hosts := hostRegex(app)
+//
+// hosts are the ingress hosts the throughput and response time charts select
+// (see appMetrics for which hosts those are).
+func chartQueries(app *shpyrdv1.App, hosts []string, opts metricsOptions) []chartQuery {
+	hostMatcher := `"` + hostRegex(hosts) + `"`
 	ns := app.Namespace
 	name := app.Name
-	containers := fmt.Sprintf(`namespace="%s",container!="",container!="POD"`, ns)
+	containers := fmt.Sprintf(`namespace=%q,container!="",container!="POD"`, ns)
 	stripApp := func(s string) string { return strings.TrimPrefix(s, name+"-") }
 
 	// The process label comes along so a series can be traced back to its
@@ -72,7 +76,7 @@ func chartQueries(app *shpyrdv1.App, opts metricsOptions) []chartQuery {
 	if opts.Process != "" {
 		procFilter = fmt.Sprintf(`,%s=%q`, processLabel, opts.Process)
 	}
-	podLabels := fmt.Sprintf(`kube_pod_labels{namespace="%s",label_shpyrd_io_app="%s"%s}`, ns, name, procFilter)
+	podLabels := fmt.Sprintf(`kube_pod_labels{namespace=%q,label_shpyrd_io_app=%q%s}`, ns, name, procFilter)
 
 	// Network is counted for the whole namespace, which is this project and
 	// nothing else, so the unjoined sum remains the cheapest way to ask the
@@ -80,9 +84,9 @@ func chartQueries(app *shpyrdv1.App, opts metricsOptions) []chartQuery {
 	// pod labels joined in, which is also what narrows the sum.
 	netQuery := func(metric string) string {
 		if !opts.byInstance() && opts.Process == "" {
-			return fmt.Sprintf(`sum(rate(%s{namespace="%s"}[2m]))`, metric, ns)
+			return fmt.Sprintf(`sum(rate(%s{namespace=%q}[2m]))`, metric, ns)
 		}
-		return fmt.Sprintf(`sum by (%s) (rate(%s{namespace="%s"}[2m]) * on (namespace, pod) group_left (label_shpyrd_io_process) %s)`, group, metric, ns, podLabels)
+		return fmt.Sprintf(`sum by (%s) (rate(%s{namespace=%q}[2m]) * on (namespace, pod) group_left (label_shpyrd_io_process) %s)`, group, metric, ns, podLabels)
 	}
 
 	// Percentages are of the instance size: its CPU is the container's
@@ -105,15 +109,15 @@ func chartQueries(app *shpyrdv1.App, opts metricsOptions) []chartQuery {
 	return []chartQuery{
 		{
 			Chart:    Chart{ID: "throughput", Title: "Throughput", Unit: "rps", Kind: "stacked"},
-			Query:    fmt.Sprintf(`sum by (class) (label_replace(rate(nginx_ingress_controller_requests{host=~"%s"}[2m]), "class", "${1}xx", "status", "(.).."))`, hosts),
+			Query:    fmt.Sprintf(`sum by (class) (label_replace(rate(nginx_ingress_controller_requests{host=~%s}[2m]), "class", "${1}xx", "status", "(.).."))`, hostMatcher),
 			LabelKey: "class",
 		},
 		{
 			Chart: Chart{ID: "latency", Title: "Response time", Unit: "ms", Kind: "line"},
 			Fixed: map[string]string{
-				"p50": fmt.Sprintf(`histogram_quantile(0.50, sum by (le) (rate(nginx_ingress_controller_request_duration_seconds_bucket{host=~"%s"}[5m]))) * 1000`, hosts),
-				"p95": fmt.Sprintf(`histogram_quantile(0.95, sum by (le) (rate(nginx_ingress_controller_request_duration_seconds_bucket{host=~"%s"}[5m]))) * 1000`, hosts),
-				"p99": fmt.Sprintf(`histogram_quantile(0.99, sum by (le) (rate(nginx_ingress_controller_request_duration_seconds_bucket{host=~"%s"}[5m]))) * 1000`, hosts),
+				"p50": fmt.Sprintf(`histogram_quantile(0.50, sum by (le) (rate(nginx_ingress_controller_request_duration_seconds_bucket{host=~%s}[5m]))) * 1000`, hostMatcher),
+				"p95": fmt.Sprintf(`histogram_quantile(0.95, sum by (le) (rate(nginx_ingress_controller_request_duration_seconds_bucket{host=~%s}[5m]))) * 1000`, hostMatcher),
+				"p99": fmt.Sprintf(`histogram_quantile(0.99, sum by (le) (rate(nginx_ingress_controller_request_duration_seconds_bucket{host=~%s}[5m]))) * 1000`, hostMatcher),
 			},
 		},
 		{
@@ -175,28 +179,56 @@ func chartQueries(app *shpyrdv1.App, opts metricsOptions) []chartQuery {
 // close the selector and add a second matcher of its own.
 func instancesQuery(ns, deployment, process string) string {
 	if process == "" {
-		return fmt.Sprintf(`sum by (deployment) (kube_deployment_status_replicas_available{namespace="%s"})`, ns)
+		return fmt.Sprintf(`sum by (deployment) (kube_deployment_status_replicas_available{namespace=%q})`, ns)
 	}
-	return fmt.Sprintf(`sum by (deployment) (kube_deployment_status_replicas_available{namespace="%s",deployment=%q})`, ns, deployment)
+	return fmt.Sprintf(`sum by (deployment) (kube_deployment_status_replicas_available{namespace=%q,deployment=%q})`, ns, deployment)
 }
 
-// hostRegex builds a PromQL regex matching the app's ingress hosts.
-func hostRegex(app *shpyrdv1.App) string {
-	hosts := app.Spec.Domains
-	if len(hosts) == 0 && app.Status.URL != "" {
-		h := strings.TrimPrefix(app.Status.URL, "https://")
-		if i := strings.IndexByte(h, ':'); i >= 0 {
-			h = h[:i]
-		}
-		hosts = []string{h}
+// appHosts are the ingress hosts an app lists before any is judged: its
+// custom domains, or the host of its own address when it has none.
+func appHosts(app *shpyrdv1.App) []string {
+	if len(app.Spec.Domains) > 0 {
+		return app.Spec.Domains
 	}
+	return statusHosts(app)
+}
+
+// statusHosts is the host of status.url, with scheme, port and path removed.
+func statusHosts(app *shpyrdv1.App) []string {
+	if app.Status.URL == "" {
+		return nil
+	}
+	h := strings.TrimPrefix(app.Status.URL, "https://")
+	if i := strings.IndexAny(h, ":/"); i >= 0 {
+		h = h[:i]
+	}
+	return []string{h}
+}
+
+// hostRegex builds the inside of the double-quoted PromQL string literal of a
+// host=~ matcher for hosts: the escaped text of a regular expression that
+// matches each host literally and nothing else (Prometheus anchors it). Hosts
+// are compared in canonical form, so the same host is written once. With no
+// host the expression matches no host.
+//
+// Every metacharacter is escaped by regexp.QuoteMeta first, so a host is only
+// ever a literal in the expression, and the result is then escaped for the
+// string literal by strconv.Quote, so whatever a host holds stays inside it.
+func hostRegex(hosts []string) string {
 	quoted := make([]string, 0, len(hosts))
+	seen := map[string]bool{}
 	for _, h := range hosts {
-		quoted = append(quoted, regexp.QuoteMeta(h))
+		h = canonicalHost(h)
+		if seen[h] {
+			continue
+		}
+		seen[h] = true
+		// RE2 only takes valid UTF-8.
+		quoted = append(quoted, regexp.QuoteMeta(strings.ToValidUTF8(h, "\uFFFD")))
 	}
 	if len(quoted) == 0 {
 		return "^$"
 	}
-	// PromQL regexes are RE2 in a double-quoted string; escape backslashes.
-	return strings.ReplaceAll(strings.Join(quoted, "|"), `\`, `\\`)
+	lit := strconv.Quote(strings.Join(quoted, "|"))
+	return lit[1 : len(lit)-1]
 }

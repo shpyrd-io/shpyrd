@@ -237,7 +237,7 @@ func (s *Server) appMetrics(c *gin.Context) {
 	if opts.byInstance() {
 		namer = s.newInstanceNamer(c.Request.Context(), app)
 	}
-	queries := chartQueries(app, opts)
+	queries := chartQueries(app, s.hostsToChart(c.Request.Context(), app), opts)
 	resp := MetricsResponse{Range: rng, Step: int(step.Seconds()), Charts: make([]Chart, len(queries)), Releases: []ReleaseMarker{}}
 	for _, r := range app.Status.Releases {
 		if r.CreatedAt.Time.After(start) {
