@@ -122,7 +122,8 @@ When the project's workspace or the holders could not be read, every custom
 domain is left out. When every custom domain is left out, the two charts
 match no host; the host of the project's own address does not take their
 place. An App whose workspace has no record is treated as the default
-workspace's. At most 100 hosts of a spec are looked up.
+workspace's. Every host of the spec is looked up on each read, and every
+host the project may serve is charted, however many there are.
 
 A host left out changes nothing else: the request still answers 200, the
 project's other hosts are charted, the other charts are as before, and the
