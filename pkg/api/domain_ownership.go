@@ -273,8 +273,7 @@ func (s *Server) hostsToChart(ctx context.Context, app *shpyrdv1.App) []string {
 			continue
 		}
 		seen[host] = true
-		// The cap of a write bounds the lookups made here too.
-		if len(candidates) < maxDomainsAdded && s.mayServeHost(ctx, ws, host) {
+		if s.mayServeHost(ctx, ws, host) {
 			candidates = append(candidates, host)
 		}
 	}

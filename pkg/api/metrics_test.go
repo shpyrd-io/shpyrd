@@ -1638,3 +1638,24 @@ func (u *unreadHostStore) WorkspaceByAddress(ctx context.Context, address string
 	}
 	return u.Store.WorkspaceByAddress(ctx, address)
 }
+
+// Every entitled host is charted, however many the project holds.
+func TestMetricsChartsEveryEntitledHost(t *testing.T) {
+	f := newOwnershipFixture(t)
+	const n = 150
+	hosts := make([]string, n)
+	for i := range hosts {
+		hosts[i] = "h" + strconv.Itoa(i) + ".example.net"
+	}
+	rec, _ := shopMetricsAt(t, f, hosts...)
+	for _, expr := range ingressMatchers(t, rec) {
+		if got := strings.Count(expr, "|") + 1; got != n {
+			t.Fatalf("matcher holds %d hosts, want %d", got, n)
+		}
+		for _, h := range hosts {
+			if !matcherMatches(t, expr, h) {
+				t.Errorf("%q is missing from the matcher", h)
+			}
+		}
+	}
+}
