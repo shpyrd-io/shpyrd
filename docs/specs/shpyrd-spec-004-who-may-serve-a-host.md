@@ -3,9 +3,9 @@ id: shpyrd-spec-004
 type: spec
 title: Who may serve a host
 status: active
-date: 2026-11-24
+date: 2026-11-27
 related: [shpyrd-glo-001]
-governs: [pkg/tenancy/owner.go, pkg/api/domain_ownership.go, pkg/api/domains.go, pkg/api/edge.go, internal/controller/domains.go]
+governs: [pkg/tenancy/owner.go, pkg/api/domain_ownership.go, pkg/api/domains.go, pkg/api/edge.go, pkg/api/metrics.go, pkg/api/metricqueries.go, internal/controller/domains.go]
 ---
 
 ## Purpose
@@ -13,8 +13,9 @@ governs: [pkg/tenancy/owner.go, pkg/api/domain_ownership.go, pkg/api/domains.go,
 A project lists the custom domains it wants to serve in `spec.domains` of
 its App. This spec says which hosts a project may serve, where that rule is
 applied, and what happens to a host that is refused. It is used by the API
-that writes Apps, by the index that maps a request's host to an app, and by
-the controller that builds Ingress rules and Certificates.
+that writes Apps, by the index that maps a request's host to an app, by the
+metrics of a project, and by the controller that builds Ingress rules and
+Certificates.
 
 That the DNS of a host points at the front door says nothing about who may
 serve it: a workspace can point a wildcard record at the platform, and
@@ -95,6 +96,43 @@ treated as the default workspace's. A listed name that is not a valid
 hostname is left out. When ownership or the list of workspaces could not be
 read, the host is left out and that index is not kept for later requests.
 
+### The metrics of a project
+
+The throughput and response time charts of a project select ingress series
+by host. The hosts they select are judged each time the metrics are read,
+because a host the App already holds is not judged again by a write.
+
+A project with no custom domains charts the host of its own address
+(`status.url`, without scheme, port or path). That host is not judged and
+nothing is looked up.
+
+A project with custom domains charts those of them it may serve, compared
+and written in canonical form: lower case, no trailing dot, each once. A
+host of `spec.domains` is left out of the charts when:
+
+- it is not a valid hostname, a wildcard and a name with a port included,
+  or is not in the form a write would store;
+- it is a name of the platform, or a name under the platform's domains;
+- it is the workspace's own address;
+- it is owned by another workspace;
+- it is held by another project, in the sense above;
+- its ownership could not be read: not known means left out.
+
+When the project's workspace or the holders could not be read, every custom
+domain is left out. When every custom domain is left out, the two charts
+match no host; the host of the project's own address does not take their
+place. An App whose workspace has no record is treated as the default
+workspace's. At most 100 hosts of a spec are looked up.
+
+A host left out changes nothing else: the request still answers 200, the
+project's other hosts are charted, the other charts are as before, and the
+response names no other workspace or project.
+
+Whatever a host holds, it is written into a query as a literal: escaped
+first for the regular expression, then for the string that holds it. The
+other values written into the queries of the charts (namespace, app,
+deployment, process) are quoted the same way.
+
 ### The controller
 
 The controller applies the rule to every App, whatever wrote its spec. At
@@ -138,6 +176,8 @@ later stops being served without any change to the App.
   does not. A controller built without it applies no rule.
 - `POST /api/projects`, `POST /api/projects/:slug/deploy` and
   `POST /api/projects/:slug/domains` answer as the table above.
+- `GET /api/projects/:slug/metrics`: its `throughput` and `latency` charts
+  select only the hosts described above.
 - `status.domains` of an App: the entry of a refused host.
 
 ## Limits and non-goals
@@ -150,5 +190,8 @@ later stops being served without any change to the App.
   validated when written; the controller's rule is what applies to it.
 - Removing a Certificate and its Secret does not revoke a certificate that
   was already issued; it stays valid until it expires.
+- Two projects that both hold one host in their specs each see the other
+  as its holder, so neither charts it.
+- The metrics do not say which hosts were left out of the charts.
 - The refusal is shown through the existing `failed` certificate state.
   There is no state of its own for it.
