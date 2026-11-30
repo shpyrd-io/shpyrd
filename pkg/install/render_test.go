@@ -781,6 +781,42 @@ func TestTheServerDeploymentTakesItsApplicationsFromTheUIImage(t *testing.T) {
 	}
 }
 
+// The server's Deployment tells the server which image runs the push step
+// of Dockerfile builds: the server image by default, the one named by
+// SHPYRD_BUILD_PUSH_IMAGE otherwise.
+func TestTheServerDeploymentNamesTheBuildPushImage(t *testing.T) {
+	pushImage := func(t *testing.T, vars map[string]string) string {
+		t.Helper()
+		eng := testProfileRenders(t, "local", vars, "https://auth.example.test:8443")
+		objs, err := eng.renderComponent(eng.components["shpyrd"])
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, o := range objs {
+			if o.GetKind() != "Deployment" || o.GetName() != "shpyrd-server" {
+				continue
+			}
+			conts, _, _ := unstructured.NestedSlice(o.Object, "spec", "template", "spec", "containers")
+			env, _, _ := unstructured.NestedSlice(conts[0].(map[string]interface{}), "env")
+			for _, e := range env {
+				if m := e.(map[string]interface{}); m["name"] == "SHPYRD_BUILD_PUSH_IMAGE" {
+					return m["value"].(string)
+				}
+			}
+		}
+		t.Fatal("the server's Deployment does not name the build push image")
+		return ""
+	}
+	base := map[string]string{VarDomain: "example.test", VarHTTPSPort: "8443", VarServerImage: "shpyrd-server:dev"}
+	if got := pushImage(t, base); got != "shpyrd-server:dev" {
+		t.Errorf("by default the push image is the server image: %q", got)
+	}
+	with := map[string]string{VarDomain: "example.test", VarHTTPSPort: "8443", VarServerImage: "shpyrd-server:dev", VarBuildPushImage: "cloud-push:v1"}
+	if got := pushImage(t, with); got != "cloud-push:v1" {
+		t.Errorf("with SHPYRD_BUILD_PUSH_IMAGE the push image is %q", got)
+	}
+}
+
 // A drain or an autoscaler eviction takes one gateway pod at a time: with
 // two replicas one keeps serving every S3 consumer, and the single replica
 // of a single writer (oci) does not block the drain.

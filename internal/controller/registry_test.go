@@ -72,13 +72,16 @@ func TestPrivateRegistryCredentials(t *testing.T) {
 		t.Errorf("kpack tag = %q", tag)
 	}
 
-	// BuildKit: TLS (no registry.insecure), docker config mounted, pull secret.
+	// The push step: TLS (no --insecure), the docker config mounted in it
+	// alone, and the pull secret of the pod; BuildKit holds nothing of the
+	// registry (dockerfile_test.go).
+	r.Config.BuildPushImage = testPushImage
 	dk := dockerfileApp()
 	job, _ := r.Config.desiredBuildJob(dk, 1, "key", gitauth.Build{})
 	spec := job.Spec.Template.Spec
-	args := strings.Join(spec.Containers[0].Args, " ")
-	if strings.Contains(args, "registry.insecure") {
-		t.Errorf("TLS registry must not get registry.insecure: %s", args)
+	push := containerNamed(t, spec, pushContainer)
+	if args := strings.Join(push.Args, " "); strings.Contains(args, "--insecure") || !strings.Contains(args, "--docker-config "+registryAuthDir+"/config.json") {
+		t.Errorf("push step arguments: %s", args)
 	}
 	hasCfg := false
 	for _, v := range spec.Volumes {
@@ -87,17 +90,7 @@ func TestPrivateRegistryCredentials(t *testing.T) {
 		}
 	}
 	if !hasCfg || len(spec.ImagePullSecrets) != 1 {
-		t.Errorf("BuildKit job lacks registry auth: volumes=%v pullSecrets=%v", spec.Volumes, spec.ImagePullSecrets)
-	}
-	env := spec.Containers[0].Env
-	found := false
-	for _, e := range env {
-		if e.Name == "DOCKER_CONFIG" && e.Value == dockerConfigDir {
-			found = true
-		}
-	}
-	if !found {
-		t.Errorf("DOCKER_CONFIG not set: %v", env)
+		t.Errorf("build job lacks registry auth: volumes=%v pullSecrets=%v", spec.Volumes, spec.ImagePullSecrets)
 	}
 	_ = batchv1.JobSpec{}
 }

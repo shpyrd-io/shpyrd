@@ -66,6 +66,9 @@ spec:
             # The applications, as the init container wrote them.
             - name: SHPYRD_SERVER_IMAGE
               value: "${SHPYRD_SERVER_IMAGE}"
+            # The image of the step that saves a Dockerfile build's image.
+            - name: SHPYRD_BUILD_PUSH_IMAGE
+              value: "${SHPYRD_BUILD_PUSH_IMAGE}"
             - name: SHPYRD_GATEWAY_BUCKET
               value: "${SHPYRD_GATEWAY_BUCKET}"
             - name: SHPYRD_SOURCES_SIGNING_KEY

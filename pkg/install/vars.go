@@ -48,6 +48,7 @@ const (
 	VarConsoleName             = "SHPYRD_CONSOLE_NAME"
 	VarServerImage             = "SHPYRD_SERVER_IMAGE"              // server image; derived from the version unless set
 	VarUIImage                 = "SHPYRD_UI_IMAGE"                  // image the applications come from (RFC-0080); the server image unless set
+	VarBuildPushImage          = "SHPYRD_BUILD_PUSH_IMAGE"          // image of the step that saves a Dockerfile build's image (`build-push`); the server image unless set
 	VarWorkspacesDomain        = "SHPYRD_WORKSPACES_DOMAIN"         // domain tenant workspaces live under (cloud layer)
 	VarAppsDomain              = "SHPYRD_APPS_DOMAIN"               // domain their apps live under, as <workspace>-<app>.<domain> (cloud layer)
 	VarDefaultWorkspace        = "SHPYRD_DEFAULT_WORKSPACE"         // slug of the operator's default workspace (RFC-0078); "default"
@@ -336,6 +337,15 @@ func derivedVars(vars map[string]string, exts []ExtensionComponent) map[string]s
 		out[VarUIImage] = vars[VarServerImage]
 		if out[VarUIImage] == "" {
 			out[VarUIImage] = out[VarServerImage]
+		}
+	}
+	// The step that saves a Dockerfile build's image is the server's own
+	// `build-push` command: the server image, unless another image that
+	// carries it is named.
+	if vars[VarBuildPushImage] == "" {
+		out[VarBuildPushImage] = vars[VarServerImage]
+		if out[VarBuildPushImage] == "" {
+			out[VarBuildPushImage] = out[VarServerImage]
 		}
 	}
 	// DNS (RFC-0061): with a provider, one wildcard certificate is the front

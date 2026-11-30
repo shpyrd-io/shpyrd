@@ -5,8 +5,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -26,27 +28,103 @@ import (
 	"github.com/shpyrd-io/shpyrd/pkg/gitauth"
 )
 
-// Dockerfile builds run as Kubernetes Jobs: an init container fetches the
-// source (uploaded archive or git clone) into an emptyDir, then rootless
-// BuildKit builds it with a local context and pushes to the registry. The
-// pushed digest is written to the container's termination message; on
-// failure Kubernetes puts the log tail there instead
-// (FallbackToLogsOnError), which is what the user sees as the reason.
+// Dockerfile builds run as Kubernetes Jobs of three steps, one after the
+// other: an init container fetches the source (uploaded archive or git
+// clone) into an emptyDir; a second init container, rootless BuildKit,
+// builds it with a local context and writes the image as an OCI layout
+// into an output volume, holding no registry credential; the pod's
+// container, the push step, reads that layout as data and uploads it to the
+// repository and tag the controller fixed, with the registry credential
+// only it mounts. The push step writes the image and revision to its
+// termination message; on failure Kubernetes puts the log tail there
+// instead (FallbackToLogsOnError), which is what the user sees as the
+// reason.
 
 const (
 	buildContainer = "build"
 	fetchContainer = "fetch"
+	pushContainer  = "push"
 	workspaceDir   = "/workspace"
+
+	// outputDir holds the OCI layout BuildKit writes (layoutDir) and the
+	// push step reads: the one volume the two share.
+	outputDir = "/output"
+	layoutDir = outputDir + "/image"
+	// reportDir holds the revision the fetch step records, for the push
+	// step to report. BuildKit does not mount it.
+	reportDir = "/report"
+	// registryAuthDir is where the push step finds the registry's
+	// dockerconfigjson.
+	registryAuthDir = "/registry-auth"
 
 	// History kept per app, like kpack's build history limits.
 	successfulBuildsKept = 10
 	failedBuildsKept     = 5
 )
 
-// buildResult is what the build container reports on success.
+// buildResult is what the push step reports on success (a Job created
+// before the push step existed has its build container report the same).
 type buildResult struct {
 	Image    string `json:"image"`
 	Revision string `json:"revision,omitempty"`
+}
+
+// buildDigest is a sha256 image digest.
+var buildDigest = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+
+// maxReportedRevision bounds the revision a result may carry.
+const maxReportedRevision = 256
+
+// buildPushImageUnset is what a Dockerfile build says when the platform does
+// not know the image of its push step.
+const buildPushImageUnset = "The platform is not set up to save the images of Dockerfile builds: the image that does it is not configured (SHPYRD_BUILD_PUSH_IMAGE). The platform's operator sets it; then deploy again."
+
+// buildReportRefused is what a build says when its result does not name the
+// image the platform asked it to save.
+const buildReportRefused = "The build finished, but its result is not the image the platform asked it to save for this project: a fault of the platform, not of the app. Deploying again usually passes. " + buildLogHint
+
+// jobRepository is the repository a build Job was created to push to: the
+// push step's flag, or, in a Job of the shape before the push step, the
+// build container's environment. "" when the Job names none.
+func jobRepository(job *batchv1.Job) string {
+	for _, c := range job.Spec.Template.Spec.Containers {
+		switch c.Name {
+		case pushContainer:
+			for i, a := range c.Args {
+				if a == "--repository" && i+1 < len(c.Args) {
+					return c.Args[i+1]
+				}
+			}
+		case buildContainer:
+			for _, e := range c.Env {
+				if e.Name == "IMAGE_REPO" {
+					return e.Value
+				}
+			}
+		}
+	}
+	return ""
+}
+
+// acceptedResult reads a step's report and accepts it only when it names the
+// repository the Job was created to push to, by a sha256 digest, with a
+// revision that is plain text.
+func acceptedResult(job *batchv1.Job, report string) (*buildResult, bool) {
+	var res buildResult
+	if err := json.Unmarshal([]byte(strings.TrimSpace(report)), &res); err != nil || res.Image == "" {
+		return nil, false
+	}
+	repo := jobRepository(job)
+	digest, ok := strings.CutPrefix(res.Image, repo+"@")
+	if repo == "" || !ok || !buildDigest.MatchString(digest) || len(res.Revision) > maxReportedRevision {
+		return nil, false
+	}
+	for _, r := range res.Revision {
+		if r < ' ' || r == 0x7f {
+			return nil, false
+		}
+	}
+	return &res, true
 }
 
 // reconcileDockerfileBuild makes sure a Job exists for the current source and
@@ -64,6 +142,10 @@ func (r *AppReconciler) reconcileDockerfileBuild(ctx context.Context, app *shpyr
 		latest = &builds[len(builds)-1]
 	}
 	if latest == nil || latest.Annotations[shpyrdv1.AnnotationBuildKey] != key {
+		// No build starts without the image of its push step.
+		if r.Config.BuildPushImage == "" {
+			return buildState{Ready: "False", Message: buildPushImageUnset, LatestImage: lastImage(builds), LatestBuild: app.Status.LatestBuild}, nil
+		}
 		// No build starts while the registry is in maintenance: the push
 		// would be refused.
 		if r.registryInMaintenance(ctx) {
@@ -207,7 +289,7 @@ func JobFailureMessage(j *batchv1.Job) string {
 const buildDeadline = 30 * time.Minute
 
 // buildDeadlineMessage is what a build stopped at the deadline says.
-var buildDeadlineMessage = fmt.Sprintf("The build did not finish within %d minutes and was stopped. Make it faster: fewer or lighter steps, the dependency install before the source is copied so its layer is cached, a multi-stage Dockerfile. %s", int(buildDeadline.Minutes()), buildLogHint)
+var buildDeadlineMessage = fmt.Sprintf("The build did not finish within %d minutes and was stopped. Make it faster: fewer or lighter steps, a multi-stage Dockerfile. %s", int(buildDeadline.Minutes()), buildLogHint)
 
 // reconcileSupersededBuilds preserves completed outcomes and stops older pending
 // or active builds. Suspended Jobs retain their history without consuming quota.
@@ -270,8 +352,10 @@ func buildKey(app *shpyrdv1.App) string {
 	return hex.EncodeToString(h.Sum(nil))[:16]
 }
 
-// buildOutcome reads the build container's termination message: the JSON
-// result on success, the log tail on failure.
+// buildOutcome reads the termination message of the step that ends the
+// build: the push step's JSON result on success, the log tail of the step
+// that failed otherwise. A Job of the shape before the push step has its
+// build container report instead, and is read the same way.
 func (r *AppReconciler) buildOutcome(ctx context.Context, job *batchv1.Job) (*buildResult, string) {
 	var pods corev1.PodList
 	if err := r.List(ctx, &pods, client.InNamespace(job.Namespace), client.MatchingLabels{shpyrdv1.LabelBuild: job.Name}); err != nil || len(pods.Items) == 0 {
@@ -282,7 +366,17 @@ func (r *AppReconciler) buildOutcome(ctx context.Context, job *batchv1.Job) (*bu
 	})
 	pod := pods.Items[0]
 	for _, cs := range pod.Status.InitContainerStatuses {
-		if t := cs.State.Terminated; t != nil && t.ExitCode != 0 {
+		t := cs.State.Terminated
+		if t == nil || t.ExitCode == 0 {
+			continue
+		}
+		switch cs.Name {
+		case buildContainer:
+			if t.Reason == "OOMKilled" {
+				return nil, buildOutOfMemory("building the image", buildMemoryLimit)
+			}
+			return nil, describeBuildFailure("dockerfile", t.Message)
+		default:
 			if t.Reason == "OOMKilled" {
 				return nil, buildOutOfMemory("fetching the source", buildFetchMemoryLimit)
 			}
@@ -290,16 +384,21 @@ func (r *AppReconciler) buildOutcome(ctx context.Context, job *batchv1.Job) (*bu
 		}
 	}
 	for _, cs := range pod.Status.ContainerStatuses {
-		if cs.Name != buildContainer || cs.State.Terminated == nil {
+		if (cs.Name != buildContainer && cs.Name != pushContainer) || cs.State.Terminated == nil {
 			continue
 		}
 		t := cs.State.Terminated
 		if t.ExitCode == 0 {
-			var res buildResult
-			if err := json.Unmarshal([]byte(strings.TrimSpace(t.Message)), &res); err == nil && res.Image != "" {
-				return &res, ""
+			if res, ok := acceptedResult(job, t.Message); ok {
+				return res, ""
 			}
-			return nil, "build finished without reporting an image"
+			if strings.TrimSpace(t.Message) == "" {
+				return nil, "build finished without reporting an image"
+			}
+			return nil, buildReportRefused
+		}
+		if cs.Name == pushContainer {
+			return nil, describeBuildFailure("push", t.Message)
 		}
 		if t.Reason == "OOMKilled" {
 			return nil, buildOutOfMemory("building the image", buildMemoryLimit)
@@ -419,6 +518,9 @@ func (c Config) desiredBuildJob(app *shpyrdv1.App, n int, key string, git gitaut
 		AppArmorProfile: &corev1.AppArmorProfile{Type: corev1.AppArmorProfileTypeUnconfined},
 	}
 
+	if c.BuildPushImage == "" {
+		return nil, errors.New(buildPushImageUnset)
+	}
 	contextDir := workspaceDir + "/src"
 	if sub := path.Clean("/" + app.Spec.Source.SubPath); sub != "/" {
 		contextDir += sub
@@ -427,12 +529,9 @@ func (c Config) desiredBuildJob(app *shpyrdv1.App, n int, key string, git gitaut
 	if err != nil {
 		return nil, err
 	}
-	// Only an external registry without TLS is pushed to over plain HTTP;
-	// the in-cluster registry's certificate is trusted through the bundle.
-	insecure := ""
-	if c.RegistryInsecure {
-		insecure = ",registry.insecure=true"
-	}
+	// BuildKit holds no registry credential and writes no registry: it
+	// leaves the image as an OCI layout in the output volume, and the push
+	// step uploads it.
 	args := []string{
 		"build",
 		"--progress", "plain",
@@ -440,10 +539,7 @@ func (c Config) desiredBuildJob(app *shpyrdv1.App, n int, key string, git gitaut
 		"--local", "context=" + contextDir,
 		"--local", "dockerfile=" + contextDir,
 		"--opt", "filename=" + dockerfilePath(app),
-		"--output", fmt.Sprintf("type=image,name=%s:b%d,push=true%s", repo, n, insecure),
-		"--export-cache", fmt.Sprintf("type=registry,ref=%s:cache,mode=max%s", repo, insecure),
-		"--import-cache", fmt.Sprintf("type=registry,ref=%s:cache%s", repo, insecure),
-		"--metadata-file", "/tmp/meta.json",
+		"--output", "type=oci,tar=false,dest=" + layoutDir,
 	}
 	if b := app.Spec.Build; b != nil {
 		if b.Target != "" {
@@ -453,15 +549,6 @@ func (c Config) desiredBuildJob(app *shpyrdv1.App, n int, key string, git gitaut
 			args = append(args, "--opt", "build-arg:"+e.Name+"="+e.Value)
 		}
 	}
-
-	// The script runs buildctl with the arguments above, then reports the
-	// pushed digest as JSON in the termination message.
-	buildScript := `buildctl-daemonless.sh "$@"
-digest=$(sed -n 's/.*"containerimage.digest": *"\([^"]*\)".*/\1/p' /tmp/meta.json)
-[ -n "$digest" ] || { echo "no image digest in metadata"; exit 1; }
-revision=$(cat ` + workspaceDir + `/revision 2>/dev/null || true)
-printf '{"image":"%s@%s","revision":"%s"}' "$IMAGE_REPO" "$digest" "$revision" > /dev/termination-log
-echo "pushed $IMAGE_REPO@$digest"`
 
 	job := &batchv1.Job{
 		ObjectMeta: metav1.ObjectMeta{
@@ -478,11 +565,15 @@ echo "pushed $IMAGE_REPO@$digest"`
 				Spec: corev1.PodSpec{
 					RestartPolicy:      corev1.RestartPolicyNever,
 					EnableServiceLinks: ptr.To(false),
-					NodeSelector:       c.appsNodeSelector(), // RFC-0077
+					// The build talks to no API of the cluster.
+					AutomountServiceAccountToken: ptr.To(false),
+					NodeSelector:                 c.appsNodeSelector(), // RFC-0077
 					// Outside the workspace's ceiling (#243), bounded by the
 					// limits below instead.
 					PriorityClassName: BuildPriorityClass,
-					SecurityContext:   &corev1.PodSecurityContext{FSGroup: uid},
+					// The output BuildKit (uid 1000) writes is read by the
+					// push step, which runs as another user.
+					SecurityContext: &corev1.PodSecurityContext{FSGroup: uid},
 					InitContainers: []corev1.Container{{
 						Name:    fetchContainer,
 						Image:   c.BuildKitImage,
@@ -500,19 +591,20 @@ echo "pushed $IMAGE_REPO@$digest"`
 								corev1.ResourceMemory: resource.MustParse(buildFetchMemoryLimit),
 							},
 						},
-						SecurityContext:          &corev1.SecurityContext{RunAsUser: uid, RunAsGroup: uid, AllowPrivilegeEscalation: ptr.To(false)},
-						VolumeMounts:             append([]corev1.VolumeMount{{Name: "workspace", MountPath: workspaceDir}}, gitAuthMounts(git)...),
+						SecurityContext: &corev1.SecurityContext{RunAsUser: uid, RunAsGroup: uid, AllowPrivilegeEscalation: ptr.To(false)},
+						VolumeMounts: append([]corev1.VolumeMount{
+							{Name: "workspace", MountPath: workspaceDir},
+							{Name: "report", MountPath: reportDir},
+						}, gitAuthMounts(git)...),
 						TerminationMessagePolicy: corev1.TerminationMessageFallbackToLogsOnError,
-					}},
-					Containers: []corev1.Container{{
+					}, {
 						Name:    buildContainer,
 						Image:   c.BuildKitImage,
-						Command: []string{"sh", "-ec", buildScript, "buildctl"},
+						Command: []string{"buildctl-daemonless.sh"},
 						Args:    args,
-						Env: append(append([]corev1.EnvVar{
+						Env: append([]corev1.EnvVar{
 							{Name: "BUILDKITD_FLAGS", Value: "--oci-worker-no-process-sandbox"},
-							{Name: "IMAGE_REPO", Value: repo},
-						}, c.buildKitAuthEnv()...), c.trustEnv()...),
+						}, c.trustEnv()...),
 						// The requests place the build on a machine
 						// (build_resources.go); the limits are its hard
 						// ceiling, since the workspace's no longer counts it
@@ -525,22 +617,90 @@ echo "pushed $IMAGE_REPO@$digest"`
 							},
 						},
 						SecurityContext: unconfined,
-						VolumeMounts: append(append([]corev1.VolumeMount{
+						VolumeMounts: append([]corev1.VolumeMount{
 							{Name: "workspace", MountPath: workspaceDir},
 							{Name: "buildkit", MountPath: "/home/user/.local/share/buildkit"},
-						}, c.buildKitAuthMounts()...), c.trustMounts()...),
+							{Name: "build-output", MountPath: outputDir},
+						}, c.trustMounts()...),
 						TerminationMessagePolicy: corev1.TerminationMessageFallbackToLogsOnError,
 					}},
+					Containers:       []corev1.Container{c.pushStep(repo, fmt.Sprintf("b%d", n))},
 					ImagePullSecrets: c.imagePullSecrets(),
 					Volumes: append(append([]corev1.Volume{
 						{Name: "workspace", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
 						{Name: "buildkit", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
-					}, c.buildKitAuthVolumes()...), append(c.trustVolumes(), gitAuthVolumes(git)...)...),
+						{Name: "build-output", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
+						{Name: "report", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
+					}, c.pushAuthVolumes()...), append(c.trustVolumes(), gitAuthVolumes(git)...)...),
 				},
 			},
 		},
 	}
 	return job, nil
+}
+
+// The push step's own ceiling: it streams the image's files to the
+// registry and holds no more than a few buffers.
+const (
+	pushMemoryLimit = "512Mi"
+	pushCPULimit    = "1"
+)
+
+// pushStep is the step that saves the build's image: the platform's
+// own image runs `build-push` directly, with no shell, reads the layout
+// BuildKit left in the output volume and the revision the fetch step
+// recorded, and uploads to the repository and tag fixed here. It is the
+// only container that mounts the registry's credential, and runs once
+// BuildKit has ended.
+func (c Config) pushStep(repo, tag string) corev1.Container {
+	args := []string{
+		"build-push",
+		"--layout", layoutDir,
+		"--repository", repo,
+		"--tag", tag,
+		"--revision-file", reportDir + "/revision",
+		"--termination-log", "/dev/termination-log",
+	}
+	mounts := []corev1.VolumeMount{
+		{Name: "build-output", MountPath: outputDir, ReadOnly: true},
+		{Name: "report", MountPath: reportDir, ReadOnly: true},
+	}
+	if c.RegistrySecret != "" {
+		args = append(args, "--docker-config", registryAuthDir+"/config.json")
+		mounts = append(mounts, corev1.VolumeMount{Name: "registry-auth", MountPath: registryAuthDir, ReadOnly: true})
+	}
+	// Only an external registry without TLS is pushed to over plain HTTP;
+	// the in-cluster registry's certificate is trusted through the bundle.
+	if c.RegistryInsecure {
+		args = append(args, "--insecure")
+	}
+	return corev1.Container{
+		Name:  pushContainer,
+		Image: c.BuildPushImage,
+		Args:  args,
+		Env:   c.trustEnv(),
+		Resources: corev1.ResourceRequirements{
+			Requests: corev1.ResourceList{
+				corev1.ResourceCPU:    resource.MustParse("50m"),
+				corev1.ResourceMemory: resource.MustParse("64Mi"),
+			},
+			Limits: corev1.ResourceList{
+				corev1.ResourceCPU:    resource.MustParse(pushCPULimit),
+				corev1.ResourceMemory: resource.MustParse(pushMemoryLimit),
+			},
+		},
+		SecurityContext: &corev1.SecurityContext{
+			RunAsNonRoot:             ptr.To(true),
+			RunAsUser:                ptr.To[int64](65532),
+			RunAsGroup:               ptr.To[int64](65532),
+			AllowPrivilegeEscalation: ptr.To(false),
+			ReadOnlyRootFilesystem:   ptr.To(true),
+			Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
+			SeccompProfile:           &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
+		},
+		VolumeMounts:             append(mounts, c.trustMounts()...),
+		TerminationMessagePolicy: corev1.TerminationMessageFallbackToLogsOnError,
+	}
 }
 
 // A Dockerfile build's hard ceiling (#243): out of the workspace's quota,
@@ -611,7 +771,7 @@ func (c Config) sourceScript(app *shpyrdv1.App, git gitauth.Build) string {
 wget -qO /tmp/source.tgz %[2]s
 tar xzf /tmp/source.tgz -C %[1]s
 printf '%%s' %[3]s > %[4]s/revision
-echo "source ready"`, dst, shellQuote(c.sourceURL(src.Blob.URL)), shellQuote(src.Blob.Ref), workspaceDir)
+echo "source ready"`, dst, shellQuote(c.sourceURL(src.Blob.URL)), shellQuote(src.Blob.Ref), reportDir)
 	case src.Git != nil:
 		url := src.Git.URL
 		if git.CloneURL != "" {
@@ -654,7 +814,7 @@ if git clone --quiet --depth 1 --branch "$rev" "$url" %[3]s 2>/tmp/clone.err; th
   git -C %[3]s checkout --quiet FETCH_HEAD
 fi
 git -C %[3]s rev-parse HEAD > %[4]s/revision
-echo "source ready at $(cat %[4]s/revision)"`, shellQuote(url), shellQuote(rev), dst, workspaceDir, hostKey)
+echo "source ready at $(cat %[4]s/revision)"`, shellQuote(url), shellQuote(rev), dst, reportDir, hostKey)
 	}
 	return "echo 'no source'; exit 1"
 }
@@ -684,25 +844,7 @@ func gitAuthVolumes(git gitauth.Build) []corev1.Volume {
 	}}}}
 }
 
-// Registry credentials for BuildKit: the mirrored dockerconfigjson Secret
-// mounted where the rootless user's docker config lives.
-const dockerConfigDir = "/home/user/.docker"
-
-func (c Config) buildKitAuthEnv() []corev1.EnvVar {
-	if c.RegistrySecret == "" {
-		return nil
-	}
-	return []corev1.EnvVar{{Name: "DOCKER_CONFIG", Value: dockerConfigDir}}
-}
-
-func (c Config) buildKitAuthMounts() []corev1.VolumeMount {
-	if c.RegistrySecret == "" {
-		return nil
-	}
-	return []corev1.VolumeMount{{Name: "registry-auth", MountPath: dockerConfigDir, ReadOnly: true}}
-}
-
-// The trust bundle for BuildKit (RFC-0059): buildkitd and buildctl are Go
+// The trust bundle (RFC-0059) for BuildKit and the push step: both are Go
 // programs, so SSL_CERT_FILE makes them trust the in-cluster registry's
 // certificate along with the public roots the bundle carries.
 func (c Config) trustEnv() []corev1.EnvVar {
@@ -728,7 +870,8 @@ func (c Config) trustVolumes() []corev1.Volume {
 	}}}}
 }
 
-func (c Config) buildKitAuthVolumes() []corev1.Volume {
+// The registry's dockerconfigjson Secret, mounted only by the push step.
+func (c Config) pushAuthVolumes() []corev1.Volume {
 	if c.RegistrySecret == "" {
 		return nil
 	}

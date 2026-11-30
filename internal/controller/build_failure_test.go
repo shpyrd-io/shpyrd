@@ -34,6 +34,8 @@ func TestDescribeBuildFailure(t *testing.T) {
 		{"build", "Paketo Buildpack for Go Build 4.1.0\n  Executing build process\n    something went wrong\n", "The build failed in the Go Build buildpack."},
 		{"prepare", "", "The build could not fetch the source."},
 		{"export", "", "its image could not be saved"},
+		{"push", "", "The build ran, but its image could not be saved: a fault of the platform, not of the app."},
+		{"push", "build push failed error=\"registry: unexpected status 500\"\nCannot find module 'x'\n", "The build ran, but its image could not be saved: a fault of the platform, not of the app."},
 		{"", "", "The build failed. The build's log has the full output."},
 	} {
 		got := describeBuildFailure(c.step, c.out)

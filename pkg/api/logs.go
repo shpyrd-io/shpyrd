@@ -234,6 +234,13 @@ func jobBuildInfo(j batchv1.Job) BuildInfo {
 			}
 		}
 		b.Steps = []string{"fetch", "build"}
+		// A Job created before the push step saved its image from the
+		// build step itself.
+		for _, c := range j.Spec.Template.Spec.Containers {
+			if c.Name == "push" {
+				b.Steps = append(b.Steps, "push")
+			}
+		}
 	}
 	return b
 }

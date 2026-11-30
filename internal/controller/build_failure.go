@@ -131,8 +131,14 @@ var (
 
 // describeBuildFailure says what made a build fail, from the step that
 // failed (a kpack phase: prepare, analyze, detect, restore, build, export,
-// completion; "dockerfile" for a BuildKit build) and the end of its output.
+// completion; "dockerfile" for a BuildKit build; "push" for the step that
+// saves a Dockerfile build's image) and the end of its output.
 func describeBuildFailure(step, out string) string {
+	// The push step uploads what the build made; nothing it prints says
+	// more than that the image could not be saved.
+	if step == "push" {
+		return "The build ran, but its image could not be saved: a fault of the platform, not of the app. Deploying again usually passes. " + buildLogHint
+	}
 	lines := strings.Split(ansiEscape.ReplaceAllString(out, ""), "\n")
 	var buildpack, script, code string
 	for _, l := range lines {

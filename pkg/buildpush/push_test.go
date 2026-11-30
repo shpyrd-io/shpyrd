@@ -598,6 +598,26 @@ func TestMainRejectsAMalformedRevision(t *testing.T) {
 	}
 }
 
+func TestMainReportsAnArchiveLabelOrNoRevision(t *testing.T) {
+	for _, revision := range []string{"restored archive", ""} {
+		f := newFakeRegistry()
+		host := plainRegistry(t, f)
+		l := newLayout(t)
+		dir := t.TempDir()
+		rev, log := filepath.Join(dir, "revision"), filepath.Join(dir, "termination-log")
+		os.WriteFile(rev, []byte(revision), 0o644)
+		err := Main([]string{"--layout", l.dir, "--repository", host + "/app", "--tag", "v1", "--insecure", "--revision-file", rev, "--termination-log", log}, io.Discard, io.Discard)
+		if err != nil {
+			t.Fatalf("revision %q: %v", revision, err)
+		}
+		b, _ := os.ReadFile(log)
+		var rep Report
+		if err := json.Unmarshal(b, &rep); err != nil || rep.Revision != revision {
+			t.Errorf("revision %q: report %s (%v)", revision, b, err)
+		}
+	}
+}
+
 func TestPushUploadsAnImageIndexWithItsManifests(t *testing.T) {
 	f := newFakeRegistry()
 	host := plainRegistry(t, f)

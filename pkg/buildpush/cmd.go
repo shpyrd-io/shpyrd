@@ -93,13 +93,12 @@ func Main(args []string, stdout, stderr io.Writer) error {
 	return err
 }
 
+// validRevision says s is a revision as the platform records one: a commit,
+// or the label of an uploaded archive (words, so spaces); it may be empty.
 func validRevision(s string) bool {
-	if s == "" {
-		return false
-	}
 	for _, r := range s {
 		switch {
-		case r >= '0' && r <= '9', r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r == '.', r == '_', r == '-', r == '/':
+		case r >= '0' && r <= '9', r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r == '.', r == '_', r == '-', r == '/', r == ' ':
 		default:
 			return false
 		}
