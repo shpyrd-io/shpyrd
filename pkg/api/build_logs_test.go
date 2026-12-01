@@ -104,3 +104,39 @@ func TestAGoneBuildServesTheOutputItKept(t *testing.T) {
 		t.Errorf("log of a gone build that kept nothing = %d", rec.Code)
 	}
 }
+
+// A finished Dockerfile build lists its steps, the push step with them, and
+// its source is still the revision it built or "archive"; a build created
+// before the push step existed lists the two it had.
+func TestAFinishedDockerfileBuildListsItsSteps(t *testing.T) {
+	step := func(name string, command ...string) corev1.Container {
+		return corev1.Container{Name: name, Command: command}
+	}
+	fetch := step("fetch", "sh", "-ec", "wget -qO /tmp/source.tgz 'http://example.test/a.tgz'")
+	job := func(annotations map[string]string, inits []corev1.Container, containers ...corev1.Container) batchv1.Job {
+		done := metav1.NewTime(time.Now().UTC().Truncate(time.Second))
+		return batchv1.Job{
+			ObjectMeta: metav1.ObjectMeta{Name: "shop-build-1", Labels: map[string]string{shpyrdv1.LabelBuildNumber: "1"}, Annotations: annotations},
+			Spec:       batchv1.JobSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{InitContainers: inits, Containers: containers}}},
+			Status:     batchv1.JobStatus{Succeeded: 1, CompletionTime: &done},
+		}
+	}
+	digest := "registry.test/apps/shop@sha256:" + strings.Repeat("a", 64)
+	for _, tc := range []struct {
+		name   string
+		job    batchv1.Job
+		steps  string
+		source string
+	}{
+		{"revision", job(map[string]string{shpyrdv1.AnnotationBuildImage: digest, shpyrdv1.AnnotationBuildRevision: "0123456789abcdef0123"}, []corev1.Container{fetch, step("build")}, step("push")), "fetch build push", "0123456789ab"},
+		{"archive", job(map[string]string{shpyrdv1.AnnotationBuildImage: digest}, []corev1.Container{fetch, step("build")}, step("push")), "fetch build push", "archive"},
+		{"before the push step", job(map[string]string{shpyrdv1.AnnotationBuildImage: digest, shpyrdv1.AnnotationBuildRevision: "0123456789abcdef0123"}, []corev1.Container{fetch}, step("build")), "fetch build", "0123456789ab"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := jobBuildInfo(tc.job)
+			if got.Status != "Succeeded" || strings.Join(got.Steps, " ") != tc.steps || got.Source != tc.source {
+				t.Fatalf("build = %+v, want steps %q source %q", got, tc.steps, tc.source)
+			}
+		})
+	}
+}

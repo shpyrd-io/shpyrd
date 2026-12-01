@@ -39,6 +39,8 @@ Homebrew installs both binaries too. `SHPYRD_VERSION=v0.1.0` pins a version and 
 
 Every release also publishes the server image `ghcr.io/shpyrd-io/shpyrd-server:<version>` for `linux/amd64` and `linux/arm64`; the CLI installs the image of its own version, so CLI and server always match. Upgrading is `brew upgrade shpyrd` (or re-running the script) followed by `shpyrd cluster init`.
 
+A Dockerfile build saves its image with the server's own `build-push` command, run from an image: by default the server image above. `--set SHPYRD_BUILD_PUSH_IMAGE=<image>` names another image that carries the command; without a server image or this setting, the platform starts no Dockerfile build and says so.
+
 <Callout title="Building from source">
 
 Developers build the CLI with `make cli` (Go 1.27) after cloning [shpyrd-io/shpyrd](https://github.com/shpyrd-io/shpyrd); a development build installs the latest released server image unless told otherwise with `--set SHPYRD_SERVER_IMAGE=...` (see the [contributing guide](/docs/how-to-contribute)).

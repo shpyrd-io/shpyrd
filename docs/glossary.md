@@ -37,6 +37,10 @@ expires the name still belongs to the workspace. See shpyrd-spec-004.
 **Overlay.** The files beside an entry's `shpyrd.yaml`, laid over the
 checkout before a Dockerfile build.
 
+**Push step.** The last step of a Dockerfile build: the server's
+`build-push` command, which uploads the image the build step wrote and
+reports its digest. It runs nothing of the project. See shpyrd-spec-006.
+
 **Refused host.** A host in a project's `spec.domains` that the project may
 not serve: it is owned by another workspace, is a name of the platform, or
 is not a valid hostname. See shpyrd-spec-004.

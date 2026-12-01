@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"github.com/shpyrd-io/shpyrd/pkg/ids"
 	"net/url"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -138,6 +139,11 @@ type Config struct {
 	SystemNamespace string
 	// BuildKitImage runs Dockerfile builds (rootless BuildKit).
 	BuildKitImage string
+	// BuildPushImage runs the push step of Dockerfile builds
+	// (`shpyrd-server build-push`): the platform's own image, by default
+	// the server's (SHPYRD_SERVER_IMAGE). "" when neither is known, and no
+	// Dockerfile build starts.
+	BuildPushImage string
 	// PodCIDR, when known, lets the project network policy block egress to
 	// pods of other projects while allowing the internet.
 	PodCIDR string
@@ -241,6 +247,11 @@ func (c Config) Defaults() Config {
 	}
 	if c.BuildKitImage == "" {
 		c.BuildKitImage = DefaultBuildKitImage
+	}
+	// The push step runs the platform's own image, the one this server
+	// runs from; with neither named, no Dockerfile build starts.
+	if c.BuildPushImage == "" {
+		c.BuildPushImage = os.Getenv(install.VarServerImage)
 	}
 	return c
 }

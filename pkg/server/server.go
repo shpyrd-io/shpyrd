@@ -8,6 +8,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"net/url"
 	"time"
 
@@ -41,6 +42,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/shpyrd-io/shpyrd/pkg/api"
+	"github.com/shpyrd-io/shpyrd/pkg/buildpush"
 	"github.com/shpyrd-io/shpyrd/pkg/buildtrust"
 	"github.com/shpyrd-io/shpyrd/pkg/catalog"
 	"github.com/shpyrd-io/shpyrd/pkg/ext"
@@ -90,6 +92,19 @@ func Main(opts Options) {
 	if len(os.Args) > 1 && os.Args[1] == "project-volume" {
 		if err := projectarchive.VolumeMain(os.Args[2:], os.Stdin, os.Stdout, os.Stderr); err != nil {
 			slog.Error("project volume operation failed", "error", err)
+			os.Exit(1)
+		}
+		return
+	}
+	// `shpyrd-server build-push`: upload the image a build wrote as an OCI
+	// image layout to the repository and tag named by the flags.
+	if len(os.Args) > 1 && os.Args[1] == "build-push" {
+		if err := buildpush.Main(os.Args[2:], os.Stdout, os.Stderr); err != nil {
+			slog.Error("build push failed", "error", err.Error())
+			var usage *buildpush.UsageError
+			if errors.As(err, &usage) {
+				os.Exit(2)
+			}
 			os.Exit(1)
 		}
 		return
@@ -701,6 +716,7 @@ func newAppReconciler(p appReconcilerParts) *controller.AppReconciler {
 			IngressClass:            os.Getenv("SHPYRD_INGRESS_CLASS"),
 			SystemNamespace:         p.kube.Namespace,
 			BuildKitImage:           os.Getenv("SHPYRD_BUILDKIT_IMAGE"),
+			BuildPushImage:          os.Getenv(install.VarBuildPushImage),
 			PodCIDR:                 os.Getenv("SHPYRD_POD_CIDR"),
 			RegistrySecret:          os.Getenv("SHPYRD_REGISTRY_SECRET"),
 			RegistryInsecure:        registryInsecure(os.Getenv("SHPYRD_REGISTRY_INSECURE"), os.Getenv("SHPYRD_REGISTRY_HOST")),

@@ -43,7 +43,7 @@ func TestBuildPodsAskForTheirPlace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	req := job.Spec.Template.Spec.Containers[0].Resources.Requests
+	req := containerNamed(t, job.Spec.Template.Spec, buildContainer).Resources.Requests
 	for k, v := range map[corev1.ResourceName]string{corev1.ResourceCPU: want["cpu"], corev1.ResourceMemory: want["memory"], corev1.ResourceEphemeralStorage: want["ephemeral-storage"]} {
 		if q := req[k]; q.String() != v {
 			t.Errorf("Dockerfile build requests %s = %q, want %q", k, q.String(), v)

@@ -44,6 +44,23 @@ func TestTheUIImageFollowsTheServerImageUnlessSet(t *testing.T) {
 	}
 }
 
+// The step that saves a Dockerfile build's image runs the server image
+// unless another image that carries the command is named.
+func TestTheBuildPushImageFollowsTheServerImageUnlessSet(t *testing.T) {
+	d := derivedVars(map[string]string{VarVersion: "v0.1.0", VarDomain: "x.test", VarBuildPushImage: ""}, nil)
+	if d[VarBuildPushImage] != ServerImageRepo+":v0.1.0" {
+		t.Errorf("push image from the version = %q", d[VarBuildPushImage])
+	}
+	d = derivedVars(map[string]string{VarVersion: "v0.1.0", VarDomain: "x.test", VarServerImage: "example.test/server:dev"}, nil)
+	if d[VarBuildPushImage] != "example.test/server:dev" {
+		t.Errorf("push image from an explicit server image = %q", d[VarBuildPushImage])
+	}
+	d = derivedVars(map[string]string{VarVersion: "v0.1.0", VarDomain: "x.test", VarBuildPushImage: "example.test/push:v1"}, nil)
+	if _, ok := d[VarBuildPushImage]; ok {
+		t.Error("an explicit push image must not be overridden")
+	}
+}
+
 func TestFrontDoorVars(t *testing.T) {
 	kind := map[string]string{VarDomain: "127.0.0.1.nip.io", VarHTTPSPort: "8443", VarFrontDoor: FrontDoorKind}
 	if u := BaseURL(kind)("shpyrd"); u != "https://shpyrd.127.0.0.1.nip.io:8443" {

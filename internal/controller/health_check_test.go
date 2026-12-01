@@ -287,7 +287,7 @@ func TestBuildingNextReleaseOverPreviousCrashLoop(t *testing.T) {
 	app := dockerfileApp()
 	r, c := newTestReconciler(t, app)
 	runReconcile(t, r, app)
-	finishBuild(t, c, getJob(t, c, "app-dk", "dk-build-1"), 0, `{"image":"10.96.0.50:5000/apps/dk@`+testDigest+`","revision":""}`)
+	finishBuild(t, c, getJob(t, c, "app-dk", "dk-build-1"), 0, `{"image":"10.96.0.50:5000/apps/default/dk@`+testDigest+`","revision":""}`)
 	runReconcile(t, r, app)
 
 	// v1's instance crash-loops.
@@ -326,7 +326,7 @@ func TestCrashingReleaseOverReadyPrevious(t *testing.T) {
 	app := dockerfileApp()
 	r, c := newTestReconciler(t, app)
 	runReconcile(t, r, app)
-	finishBuild(t, c, getJob(t, c, "app-dk", "dk-build-1"), 0, `{"image":"10.96.0.50:5000/apps/dk@`+testDigest+`","revision":""}`)
+	finishBuild(t, c, getJob(t, c, "app-dk", "dk-build-1"), 0, `{"image":"10.96.0.50:5000/apps/default/dk@`+testDigest+`","revision":""}`)
 	runReconcile(t, r, app)
 	markDeploymentReady(t, c, "app-dk", "dk-web", 1)
 	got := runReconcile(t, r, app)
@@ -341,7 +341,7 @@ func TestCrashingReleaseOverReadyPrevious(t *testing.T) {
 	}
 	got = runReconcile(t, r, got)
 	v2 := "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
-	finishBuild(t, c, getJob(t, c, "app-dk", "dk-build-2"), 0, `{"image":"10.96.0.50:5000/apps/dk@`+v2+`","revision":""}`)
+	finishBuild(t, c, getJob(t, c, "app-dk", "dk-build-2"), 0, `{"image":"10.96.0.50:5000/apps/default/dk@`+v2+`","revision":""}`)
 	runReconcile(t, r, got)
 	d := &appsv1.Deployment{}
 	if err := c.Get(ctx, types.NamespacedName{Namespace: "app-dk", Name: "dk-web"}, d); err != nil {
