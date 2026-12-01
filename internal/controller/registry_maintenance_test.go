@@ -535,7 +535,7 @@ func TestAppFailureDuringMaintenanceStaysFailed(t *testing.T) {
 // C9: a project with nothing to build keeps running, and says what it did.
 func TestRunningProjectIsUntouchedByMaintenance(t *testing.T) {
 	app := sampleApp("idle")
-	app.Spec.Image = "10.96.0.50:5000/apps/idle@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	app.Spec.Image = "10.96.0.50:5000/apps/default/idle@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	k := newMaintenanceKit(t, app)
 	k.reconcile(t, app)
 	markDeploymentReady(t, k.c, "app-idle", "idle-web", 1)

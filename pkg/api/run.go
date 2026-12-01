@@ -85,6 +85,10 @@ func (s *Server) runApp(c *gin.Context) {
 		abort(c, http.StatusConflict, errors.New("the project has no release yet; deploy first"))
 		return
 	}
+	if refusal := s.vetImage(c.Request.Context(), app, image, false); refusal != nil {
+		abort(c, refusal.status, refusal)
+		return
+	}
 	catalog, err := s.catalog(c.Request.Context())
 	if err != nil {
 		abort(c, http.StatusBadGateway, err)
