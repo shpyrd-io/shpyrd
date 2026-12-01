@@ -1718,6 +1718,54 @@ func (m *Memory) CreateOAuthClient(_ context.Context, ws string, c OAuthClient) 
 	return &out, nil
 }
 
+func (m *Memory) RegisterOAuthClient(ctx context.Context, ws string, c OAuthClient, max int, unusedBefore time.Time) (*OAuthClient, error) {
+	m.mu.Lock()
+	w, err := m.ws(ws)
+	if err != nil {
+		m.mu.Unlock()
+		return nil, err
+	}
+	used := map[string]bool{}
+	for _, t := range m.otokens {
+		used[t.ClientID] = true
+	}
+	now := m.now()
+	for _, code := range m.ocodes {
+		if !now.After(code.ExpiresAt) {
+			used[code.ClientID] = true
+		}
+	}
+	var mine, removable []int // positions in m.oclients, oldest first
+	for i, e := range m.oclients {
+		if e.WorkspaceID != w.ID {
+			continue
+		}
+		mine = append(mine, i)
+		if e.CreatedAt.Before(unusedBefore) && !used[e.ClientID] {
+			removable = append(removable, i)
+		}
+	}
+	if need := len(mine) - max + 1; need > 0 {
+		if need > len(removable) {
+			m.mu.Unlock()
+			return nil, ErrFull
+		}
+		drop := map[int]bool{}
+		for _, i := range removable[:need] {
+			drop[i] = true
+		}
+		kept := m.oclients[:0:0]
+		for i, e := range m.oclients {
+			if !drop[i] {
+				kept = append(kept, e)
+			}
+		}
+		m.oclients = kept
+	}
+	m.mu.Unlock()
+	return m.CreateOAuthClient(ctx, ws, c)
+}
+
 func (m *Memory) OAuthClientByID(_ context.Context, clientID string) (*OAuthClient, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -1788,6 +1836,30 @@ func (m *Memory) OAuthTokenByHash(_ context.Context, hash string) (*OAuthToken, 
 	defer m.mu.Unlock()
 	for _, t := range m.otokens {
 		if t.Hash == hash {
+			if m.now().After(t.ExpiresAt) {
+				return nil, ErrNotFound
+			}
+			out := t
+			for _, c := range m.oclients {
+				if c.ClientID == t.ClientID {
+					out.ClientName = c.Name
+				}
+			}
+			return &out, nil
+		}
+	}
+	return nil, ErrNotFound
+}
+
+func (m *Memory) OAuthTokenByID(_ context.Context, ws, id string) (*OAuthToken, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	w, err := m.ws(ws)
+	if err != nil {
+		return nil, err
+	}
+	for _, t := range m.otokens {
+		if t.ID == id && t.WorkspaceID == w.ID {
 			if m.now().After(t.ExpiresAt) {
 				return nil, ErrNotFound
 			}

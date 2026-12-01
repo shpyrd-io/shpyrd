@@ -2110,6 +2110,9 @@ The other decisions this document takes, each with its section:
    git audience, or does `projects:write` with extended consent text cover
    pushes until a `code:write` scope exists? A new scope needs re-consent of
    every connected assistant.
+   shpyrd-dec-004 answers the first half for now: an access token of a
+   connection is for the MCP endpoint only, and another audience is a new
+   decision.
 8. How many data-pool nodes and how much headroom should `SHPYRD_GIT_SIZE`
    default to per profile (200Gi proposed on cloud, 20Gi local), and does the
    70 percent auto-expansion request need an operator gate on OCI's 50 GiB

@@ -7,12 +7,14 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/spf13/cobra"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -24,9 +26,11 @@ import (
 	shpyrdv1 "github.com/shpyrd-io/shpyrd/api/v1alpha1"
 	"github.com/shpyrd-io/shpyrd/ee/licensing"
 	"github.com/shpyrd-io/shpyrd/pkg/api"
+	"github.com/shpyrd-io/shpyrd/pkg/authz"
 	"github.com/shpyrd-io/shpyrd/pkg/ext"
 	"github.com/shpyrd-io/shpyrd/pkg/kube"
 	"github.com/shpyrd-io/shpyrd/pkg/store"
+	"github.com/shpyrd-io/shpyrd/pkg/tenancy"
 )
 
 const testToken = "test-admin-token"
@@ -53,31 +57,39 @@ type testServer struct {
 	*api.Server
 	store store.Store
 	host  api.Host
+	kube  *kubefake.Clientset
 }
 
 func newTestServer(t *testing.T, objs []client.Object) *testServer {
+	t.Helper()
+	return newTestServerOn(t, objs, store.NewMemory(), nil)
+}
+
+// newTestServerOn is newTestServer on a given store, with a resolver of
+// request hosts when it is not nil.
+func newTestServerOn(t *testing.T, objs []client.Object, st store.Store, hosts tenancy.Resolver) *testServer {
 	t.Helper()
 	scheme, err := kube.Scheme()
 	if err != nil {
 		t.Fatal(err)
 	}
 	cr := crfake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).WithStatusSubresource(&shpyrdv1.App{}).Build()
-	k := &kube.Client{Kube: kubefake.NewSimpleClientset(), Namespace: "shpyrd-system"}
-	st := store.NewMemory()
+	cs := kubefake.NewSimpleClientset()
+	k := &kube.Client{Kube: cs, Namespace: "shpyrd-system"}
 	var issuer *httptest.Server
 	issuer = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(map[string]any{"issuer": issuer.URL, "authorization_endpoint": issuer.URL + "/authorize", "token_endpoint": issuer.URL + "/token", "jwks_uri": issuer.URL + "/keys", "id_token_signing_alg_values_supported": []string{"RS256"}})
 	}))
 	t.Cleanup(issuer.Close)
 	grab := &hostGrab{issuer: issuer.URL}
-	s, err := api.NewWithoutHelm(k, api.Options{Token: testToken, Apps: cr, Store: st, Public: api.PublicConfig{Domain: "example.test"}, Extensions: []ext.Extension{New(), grab}})
+	s, err := api.NewWithoutHelm(k, api.Options{Token: testToken, Apps: cr, Store: st, Tenancy: hosts, Public: api.PublicConfig{Domain: "example.test"}, Extensions: []ext.Extension{New(), grab}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if grab.h == nil {
 		t.Fatal("the server did not mount the root extensions")
 	}
-	return &testServer{Server: s, store: st, host: grab.h}
+	return &testServer{Server: s, store: st, host: grab.h, kube: cs}
 }
 
 func do(t *testing.T, s *testServer, method, path, body string, auth bool) *httptest.ResponseRecorder {
@@ -204,8 +216,8 @@ func TestOAuthAndMCP(t *testing.T) {
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Allow Claude") || !strings.Contains(rec.Body.String(), "See your projects") || !strings.Contains(rec.Body.String(), `name="csrf" value="`+csrf+`"`) {
 		t.Fatalf("consent page: %d %s", rec.Code, rec.Body.String()[:min(300, len(rec.Body.String()))])
 	}
-	if body := rec.Body.String(); !strings.Contains(body, `aria-label="Claude"`) || !strings.Contains(body, ">claude.ai</strong> will act as") {
-		t.Errorf("the consent page does not show Claude's mark and where the answer goes")
+	if body := rec.Body.String(); strings.Contains(body, `aria-label="Claude"`) || !strings.Contains(body, ">C</span>") || !strings.Contains(body, ">claude.ai</strong> will act as") {
+		t.Errorf("the consent page does not show Claude's initial and where the answer goes")
 	}
 	if csp := rec.Header().Get("Content-Security-Policy"); !strings.Contains(csp, "form-action 'self' https://claude.ai") {
 		t.Errorf("consent page must allow the redirect in form-action: %q", csp)
@@ -272,8 +284,8 @@ func TestOAuthAndMCP(t *testing.T) {
 		t.Errorf("code reuse: %d", rec.Code)
 	}
 
-	// The access token works on the API as Ada, read-only: a viewer on
-	// shop (she is a developer), nothing on vault; no deploys.
+	// The access token is for the MCP endpoint only: the API refuses it on
+	// every route, in either header, and the handler does not run.
 	bearer := func(method, path, body string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(method, path, strings.NewReader(body))
 		if body != "" {
@@ -284,14 +296,109 @@ func TestOAuthAndMCP(t *testing.T) {
 		s.Handler().ServeHTTP(rec, req)
 		return rec
 	}
-	if rec := bearer("GET", "/api/me", ""); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"provider":"oauth"`) || !strings.Contains(rec.Body.String(), `"shop":"viewer"`) {
-		t.Errorf("me with access token: %d %s", rec.Code, rec.Body.String())
+	person, err := s.store.GetIdentity(ctx, store.DefaultWorkspace, ada.Email)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if rec := bearer("GET", "/api/projects/vault", ""); rec.Code != http.StatusForbidden {
-		t.Errorf("vault: %d", rec.Code)
+	live, err := s.store.ListOAuthTokens(ctx, store.DefaultWorkspace, "")
+	if err != nil || len(live) != 1 {
+		t.Fatalf("connections: %+v %v", live, err)
 	}
-	if rec := bearer("POST", "/api/projects/shop/deploy", `{"image":"x"}`); rec.Code != http.StatusForbidden {
-		t.Errorf("deploy with a read token: %d %s", rec.Code, rec.Body.String())
+	mintFor := func(connection, workspace, audience, scope string, expires int64) string {
+		tok, err := s.host.Sign(oauthTokenType, oauthClaims{Issuer: "https://shpyrd.example.test", Subject: person.ID, Audience: audience, Email: ada.Email, Workspace: workspace, Scope: scope, ClientID: reg.ClientID, Connection: connection, IssuedAt: 1, ExpiresAt: expires})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tok
+	}
+	mint := func(workspace, audience, scope string, expires int64) string {
+		return mintFor(live[0].ID, workspace, audience, scope, expires)
+	}
+	const mcpAddress = "https://shpyrd.example.test/mcp"
+	writeToken := mint(store.DefaultWorkspace, mcpAddress, ScopeProjectsRead+" "+ScopeProjectsWrite, 1<<40)
+	tokenCount := func() int {
+		rec := doCookie(t, s, "GET", "/api/tokens", "", sid, "")
+		var list []json.RawMessage
+		if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &list) != nil {
+			t.Fatalf("token list: %d %s", rec.Code, rec.Body.String())
+		}
+		return len(list)
+	}
+	tokensBefore := tokenCount()
+	viaAPI := func(tok, header, method, path, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		if header == "Authorization" {
+			req.Header.Set(header, "Bearer "+tok)
+		} else {
+			req.Header.Set(header, tok)
+		}
+		rec := httptest.NewRecorder()
+		s.Handler().ServeHTTP(rec, req)
+		return rec
+	}
+	for _, header := range []string{"Authorization", "X-Shpyrd-Token"} {
+		for _, call := range []struct{ method, path, body, tok string }{
+			{"GET", "/api/me", "", tokens.Access},
+			{"GET", "/api/projects", "", tokens.Access},
+			{"GET", "/api/projects/shop", "", tokens.Access},
+			{"GET", "/api/projects/vault", "", tokens.Access},
+			{"GET", "/api/tokens", "", tokens.Access},
+			{"POST", "/api/tokens", `{"name":"made-by-a-connection"}`, tokens.Access},
+			{"POST", "/api/projects/shop/deploy", `{"image":"x"}`, writeToken},
+		} {
+			rec := viaAPI(call.tok, header, call.method, call.path, call.body)
+			if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "for the MCP endpoint only") {
+				t.Errorf("%s %s with an access token in %s: %d %s", call.method, call.path, header, rec.Code, rec.Body.String())
+			}
+		}
+	}
+	if got := tokenCount(); got != tokensBefore {
+		t.Errorf("the person's tokens went from %d to %d", tokensBefore, got)
+	}
+	// A refusal is not a failed attempt with the admin token: the admin
+	// token still works from the same address, and nothing is audited as a
+	// failed token.
+	for i := 0; i < 40; i++ {
+		if rec := viaAPI(tokens.Access, "Authorization", "GET", "/api/me", ""); rec.Code != http.StatusForbidden {
+			t.Fatalf("refusal %d: %d %s", i, rec.Code, rec.Body.String())
+		}
+	}
+	if rec := do(t, s, "GET", "/api/me", "", true); rec.Code != http.StatusOK {
+		t.Errorf("the admin token after the refusals: %d %s", rec.Code, rec.Body.String())
+	}
+	events, _ := s.kube.CoreV1().Events("shpyrd-system").List(ctx, metav1.ListOptions{})
+	for _, ev := range events.Items {
+		if ev.Annotations["shpyrd.io/action"] == "auth.token_failed" {
+			t.Errorf("a refused access token was audited as a failed token: %+v", ev.Annotations)
+		}
+	}
+	// Nothing a client sends makes the API accept it: not the headers the
+	// in-process call of the tools sets, a cookie, nor a query parameter.
+	for _, h := range [][2]string{{"Accept", "application/json"}, {"X-Forwarded-For", "203.0.113.9"}} {
+		req := httptest.NewRequest("GET", "/api/projects", nil)
+		req.Header.Set("Authorization", "Bearer "+tokens.Access)
+		req.Header.Set(h[0], h[1])
+		rec := httptest.NewRecorder()
+		s.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Errorf("an access token with %s: %d %s", h[0], rec.Code, rec.Body.String())
+		}
+	}
+	req := httptest.NewRequest("GET", "/api/projects", nil)
+	req.AddCookie(&http.Cookie{Name: "access_token", Value: tokens.Access})
+	cookieRec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(cookieRec, req)
+	if cookieRec.Code == http.StatusOK {
+		t.Errorf("an access token in a cookie opened the API")
+	}
+	for _, q := range []string{"access_token", "token", "bearer", "shpyrd_token"} {
+		rec := do(t, s, "GET", "/api/projects?"+q+"="+tokens.Access, "", false)
+		if rec.Code == http.StatusOK {
+			t.Errorf("an access token in the query %q: %d %s", q, rec.Code, rec.Body.String())
+		}
 	}
 	// MCP: initialize, tools, calls.
 	mcp := func(body string) *httptest.ResponseRecorder { return bearer("POST", "/mcp", body) }
@@ -329,6 +436,55 @@ func TestOAuthAndMCP(t *testing.T) {
 		t.Errorf("GET /mcp: %d", rec.Code)
 	}
 
+	// The MCP endpoint takes only a token issued for this workspace's MCP
+	// address, even when the platform signed another one.
+	for name, tok := range map[string]string{
+		"another audience":  mint(store.DefaultWorkspace, "https://shpyrd.example.test/api", ScopeProjectsRead, 1<<40),
+		"no audience":       mint(store.DefaultWorkspace, "", ScopeProjectsRead, 1<<40),
+		"another address":   mint(store.DefaultWorkspace, "https://other.example.test/mcp", ScopeProjectsRead, 1<<40),
+		"another workspace": mint("elsewhere", mcpAddress, ScopeProjectsRead, 1<<40),
+		"expired":           mint(store.DefaultWorkspace, mcpAddress, ScopeProjectsRead, 1),
+		"no connection":     mintFor("", store.DefaultWorkspace, mcpAddress, ScopeProjectsRead, 1<<40),
+		"an unknown one":    mintFor("no-such-connection", store.DefaultWorkspace, mcpAddress, ScopeProjectsRead, 1<<40),
+	} {
+		req := httptest.NewRequest("POST", "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
+		req.Header.Set("Authorization", "Bearer "+tok)
+		rec := httptest.NewRecorder()
+		s.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized || !strings.HasPrefix(rec.Header().Get("WWW-Authenticate"), "Bearer ") {
+			t.Errorf("/mcp with a token of %s: %d %q", name, rec.Code, rec.Header().Get("WWW-Authenticate"))
+		}
+		if name == "expired" && !strings.Contains(rec.Body.String(), "expired") {
+			t.Errorf("an expired token is not told so: %s", rec.Body.String())
+		}
+	}
+	// A suspended person's access token is refused.
+	if _, err := s.store.SetIdentityStatus(ctx, store.DefaultWorkspace, person.ID, store.StatusSuspended); err != nil {
+		t.Fatal(err)
+	}
+	if rec := mcp(`{"jsonrpc":"2.0","id":9,"method":"tools/list"}`); rec.Code != http.StatusUnauthorized {
+		t.Errorf("a suspended person's token: %d %s", rec.Code, rec.Body.String())
+	}
+	if _, err := s.store.SetIdentityStatus(ctx, store.DefaultWorkspace, person.ID, store.StatusActive); err != nil {
+		t.Fatal(err)
+	}
+	// A personal API token works on the API and at /mcp, as before.
+	rec = doCookie(t, s, "POST", "/api/tokens", `{"name":"ci","projectRoles":{"shop":"viewer"}}`, sid, csrf)
+	var personal struct {
+		Token string `json:"token"`
+	}
+	if rec.Code != http.StatusCreated || json.Unmarshal(rec.Body.Bytes(), &personal) != nil || personal.Token == "" {
+		t.Fatalf("personal token: %d %s", rec.Code, rec.Body.String())
+	}
+	for _, path := range []string{"/api/me", "/api/projects"} {
+		if rec := viaAPI(personal.Token, "Authorization", "GET", path, ""); rec.Code != http.StatusOK {
+			t.Errorf("a personal token on %s: %d %s", path, rec.Code, rec.Body.String())
+		}
+	}
+	if rec := viaAPI(personal.Token, "Authorization", "POST", "/mcp", `{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"list_projects","arguments":{}}}`); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "shop") || strings.Contains(rec.Body.String(), "vault") {
+		t.Errorf("a personal token at /mcp: %d %s", rec.Code, rec.Body.String())
+	}
+
 	// Connections: Ada sees hers and revokes; refresh rotates; a revoked
 	// refresh token is refused.
 	rec = doCookie(t, s, "GET", "/api/workspace/connections", "", sid, "")
@@ -340,9 +496,29 @@ func TestOAuthAndMCP(t *testing.T) {
 		t.Fatalf("refresh: %d %s", rec.Code, rec.Body.String())
 	}
 	var refreshed struct {
+		Access  string `json:"access_token"`
 		Refresh string `json:"refresh_token"`
 	}
 	_ = json.Unmarshal(rec.Body.Bytes(), &refreshed)
+	atMCP := func(access string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest("POST", "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
+		req.Header.Set("Authorization", "Bearer "+access)
+		rec := httptest.NewRecorder()
+		s.Handler().ServeHTTP(rec, req)
+		return rec
+	}
+	if rec := atMCP(refreshed.Access); rec.Code != http.StatusOK {
+		t.Errorf("the access token of a refresh: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := atMCP(tokens.Access); rec.Code != http.StatusOK {
+		t.Errorf("the access token of the same connection before it is cut: %d %s", rec.Code, rec.Body.String())
+	}
+	refusedAtMCP := func(what, access string) {
+		t.Helper()
+		if rec := atMCP(access); rec.Code != http.StatusUnauthorized || !strings.HasPrefix(rec.Header().Get("WWW-Authenticate"), "Bearer ") {
+			t.Errorf("%s at /mcp: %d %q", what, rec.Code, rec.Header().Get("WWW-Authenticate"))
+		}
+	}
 	if refreshed.Refresh == "" || refreshed.Refresh == tokens.Refresh {
 		t.Errorf("refresh token did not rotate")
 	}
@@ -361,29 +537,269 @@ func TestOAuthAndMCP(t *testing.T) {
 	if rec := form("/oauth/token", url.Values{"grant_type": {"refresh_token"}, "client_id": {reg.ClientID}, "refresh_token": {refreshed.Refresh}}, "", ""); rec.Code != http.StatusBadRequest {
 		t.Errorf("revoked refresh token: %d", rec.Code)
 	}
+	// Cutting the connection stops its access tokens at once.
+	refusedAtMCP("an access token of a connection cut from the dashboard", tokens.Access)
+	refusedAtMCP("the access token of its last refresh", refreshed.Access)
+	// A client that revokes its own refresh token stops its access tokens
+	// the same way.
+	rec = form("/oauth/authorize", decision, sid, csrf)
+	loc, _ = url.Parse(rec.Header().Get("Location"))
+	rec = form("/oauth/token", url.Values{"grant_type": {"authorization_code"}, "client_id": {reg.ClientID}, "code": {loc.Query().Get("code")}, "code_verifier": {verifier}, "redirect_uri": {"https://claude.ai/api/mcp/auth_callback"}}, "", "")
+	var second struct {
+		Access  string `json:"access_token"`
+		Refresh string `json:"refresh_token"`
+	}
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &second) != nil {
+		t.Fatalf("second connection: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := atMCP(second.Access); rec.Code != http.StatusOK {
+		t.Fatalf("the access token of a new connection: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := form("/oauth/revoke", url.Values{"client_id": {reg.ClientID}, "token": {second.Refresh}}, "", ""); rec.Code != http.StatusOK {
+		t.Fatalf("revoke by the client: %d %s", rec.Code, rec.Body.String())
+	}
+	refusedAtMCP("an access token of a connection the client revoked", second.Access)
 	// The MCP name is a workspace setting, shown at initialize.
 	if rec := do(t, s, "PATCH", "/api/workspace", `{"mcpName":"Acme Ops"}`, true); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"mcpName":"Acme Ops"`) {
 		t.Fatalf("mcp name: %d %s", rec.Code, rec.Body.String())
 	}
-	rec = mcp(`{"jsonrpc":"2.0","id":8,"method":"initialize","params":{}}`)
+	rec = viaAPI(personal.Token, "Authorization", "POST", "/mcp", `{"jsonrpc":"2.0","id":8,"method":"initialize","params":{}}`)
 	if !regexp.MustCompile(`"name":"Acme Ops"`).MatchString(rec.Body.String()) {
 		t.Errorf("renamed server: %s", rec.Body.String())
 	}
 }
 
-func TestAClientsMarkComesFromItsName(t *testing.T) {
-	for name, want := range map[string]string{
-		"Claude": "claude", "claude-code": "claude", "ChatGPT": "openai", "Codex CLI": "openai", "Gemini CLI": "gemini",
-		"GitHub Copilot": "copilot", "Cursor": "cursor", "Visual Studio Code": "vscode", "VS Code": "vscode", "Warp": "warp",
-		"Zed": "", "": "",
-	} {
-		if got := clientMark(name); got != want {
-			t.Errorf("clientMark(%q) = %q, want %q", name, got, want)
+// A connection with the read scope sees a project as a viewer, whatever
+// the person holds there.
+func TestAReadConnectionIsAViewer(t *testing.T) {
+	got := readOnlyRoles(authz.Roles{Projects: map[string]string{"shop": shpyrdv1.RoleDeveloper}}).Projects["shop"]
+	if got != shpyrdv1.RoleViewer {
+		t.Errorf("a read connection is %q on shop, want viewer", got)
+	}
+}
+
+// The consent page names the client as the client says and draws its
+// initial: no brand mark follows from the name.
+func TestTheConsentPageDrawsNoBrandMark(t *testing.T) {
+	licensing.Unlock()
+	t.Cleanup(licensing.ResetForTest)
+	s := newTestServer(t, nil)
+	sid, csrf, _ := signedInPerson(t, s)
+	for name, initial := range map[string]string{"Claude": "C", "ChatGPT": "C", "Cursor": "C", "VS Code": "V"} {
+		clientID := registerClient(t, s, name)
+		rec := doCookie(t, s, "GET", "/oauth/authorize?"+authorizeQuery(clientID, "projects:read", pkceChallenge(strings.Repeat("v", 43))).Encode(), "", sid, "")
+		body := rec.Body.String()
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s: consent page: %d", name, rec.Code)
+		}
+		if strings.Contains(body, `aria-label="`+name+`"`) || strings.Contains(body, `aria-label="`+strings.ToLower(name)+`"`) {
+			t.Errorf("%s: the page carries a brand mark", name)
+		}
+		for _, want := range []string{"Allow " + name, ">" + initial + "</span>", ">claude.ai</strong> will act as", ">ada@example.test</strong>", "See your projects", `name="csrf" value="` + csrf + `"`} {
+			if !strings.Contains(body, want) {
+				t.Errorf("%s: the page lacks %q", name, want)
+			}
 		}
 	}
 	if initialOf(" zed") != "Z" || initialOf("") != "?" {
 		t.Errorf("initialOf is wrong")
 	}
+}
+
+// byAddress is a resolver that finds the workspace whose address is the
+// request host, and the default workspace for any other host.
+type byAddress struct{ store.Store }
+
+func (b byAddress) Resolve(ctx context.Context, host string) (*tenancy.Tenant, error) {
+	ws, err := b.WorkspaceByAddress(ctx, tenancy.Host(host))
+	if err != nil {
+		ws, err = b.Workspace(ctx, store.DefaultWorkspace)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &tenancy.Tenant{Realm: tenancy.RealmWorkspace, Workspace: ws}, nil
+}
+
+// registrationStore passes registrations through, noting the cutoff the
+// server gives for unused ones; with aged set it treats every registration
+// as older than that cutoff.
+type registrationStore struct {
+	store.Store
+	aged   bool
+	cutoff time.Time
+}
+
+func (r *registrationStore) RegisterOAuthClient(ctx context.Context, ws string, c store.OAuthClient, max int, unusedBefore time.Time) (*store.OAuthClient, error) {
+	r.cutoff = unusedBefore
+	if r.aged {
+		unusedBefore = time.Now().Add(time.Hour)
+	}
+	return r.Store.RegisterOAuthClient(ctx, ws, c, max, unusedBefore)
+}
+
+// A workspace holds a bounded number of registered clients; at the limit
+// the registrations that led to no connection and are past the grace
+// period make room, and the ones with a connection or a code waiting stay.
+func TestRegistrationIsBoundedPerWorkspace(t *testing.T) {
+	licensing.Unlock()
+	t.Cleanup(licensing.ResetForTest)
+	rs := &registrationStore{Store: store.NewMemory()}
+	s := newTestServerOn(t, nil, rs, byAddress{rs})
+	ctx := t.Context()
+	if _, err := rs.CreateWorkspace(ctx, store.Workspace{Slug: "beta", Name: "Beta", Address: "beta.example.test"}); err != nil {
+		t.Fatal(err)
+	}
+	sid, csrf, _ := signedInPerson(t, s)
+
+	// One client with a connection, one with a code waiting; then the
+	// workspace is filled with registrations nobody used.
+	live := registerClient(t, s, "Live")
+	_, refresh := connect(t, s, sid, csrf, live)
+	waiting := registerClient(t, s, "Waiting")
+	waitingCode := authorizeCode(t, s, sid, csrf, waiting)
+	for i := 0; i < oauthClientCap-2; i++ {
+		if _, err := rs.CreateOAuthClient(ctx, store.DefaultWorkspace, store.OAuthClient{ClientID: fmt.Sprintf("fill_%d", i), Name: "filler"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	register := func(host string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest("POST", "/oauth/register", strings.NewReader(`{"client_name":"New","redirect_uris":["https://claude.ai/api/mcp/auth_callback"]}`))
+		req.Header.Set("Content-Type", "application/json")
+		if host != "" {
+			req.Host = host
+		}
+		rec := httptest.NewRecorder()
+		s.Handler().ServeHTTP(rec, req)
+		return rec
+	}
+	exists := func(clientID string) bool {
+		_, err := rs.OAuthClientByID(ctx, clientID)
+		return err == nil
+	}
+
+	// At the limit, with nothing past the grace period: refused with an
+	// OAuth error body, and nothing is removed.
+	rec := register("")
+	var body struct {
+		Error       string `json:"error"`
+		Description string `json:"error_description"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &body)
+	if rec.Code != http.StatusTooManyRequests || body.Error == "" || body.Description == "" || strings.Contains(rec.Body.String(), "client_id") {
+		t.Fatalf("at the limit: %d %s", rec.Code, rec.Body.String())
+	}
+	if !exists("fill_0") || !exists(live) || !exists(waiting) {
+		t.Errorf("a refused registration removed a client")
+	}
+	if want := time.Now().Add(-24 * time.Hour); rec.Code == http.StatusTooManyRequests && (rs.cutoff.Before(want.Add(-time.Minute)) || rs.cutoff.After(want.Add(time.Minute))) {
+		t.Errorf("the grace period is not 24 hours: cutoff %s", rs.cutoff)
+	}
+	// Another workspace is not affected.
+	if rec := register("beta.example.test"); rec.Code != http.StatusCreated {
+		t.Errorf("another workspace: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Past the grace period the oldest unused registration makes room, and
+	// only as many as needed.
+	rs.aged = true
+	if rec := register(""); rec.Code != http.StatusCreated {
+		t.Fatalf("after the grace period: %d %s", rec.Code, rec.Body.String())
+	}
+	if exists("fill_0") || !exists("fill_1") {
+		t.Errorf("not the oldest unused registration alone was removed")
+	}
+	if !exists(live) || !exists(waiting) {
+		t.Fatalf("a client with a connection or a code waiting was removed")
+	}
+	// Both can still authorize, exchange and refresh.
+	for _, id := range []string{live, waiting} {
+		rec := doCookie(t, s, "GET", "/oauth/authorize?"+authorizeQuery(id, "projects:read", pkceChallenge(strings.Repeat("v", 43))).Encode(), "", sid, "")
+		if rec.Code != http.StatusOK {
+			t.Errorf("authorize after removal: %d", rec.Code)
+		}
+	}
+	if rec := tokenRequest(s, url.Values{"grant_type": {"refresh_token"}, "client_id": {live}, "refresh_token": {refresh}}); rec.Code != http.StatusOK {
+		t.Errorf("refresh after removal: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := tokenRequest(s, url.Values{"grant_type": {"authorization_code"}, "client_id": {waiting}, "code": {waitingCode}, "code_verifier": {strings.Repeat("v", 43)}, "redirect_uri": {"https://claude.ai/api/mcp/auth_callback"}}); rec.Code != http.StatusOK {
+		t.Errorf("exchange after removal: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+// signedInPerson makes a person of the workspace and signs them in.
+func signedInPerson(t *testing.T, s *testServer) (sid, csrf string, id ext.Identity) {
+	t.Helper()
+	id = ext.Identity{Subject: "u1", Email: "ada@example.test", Name: "Ada", Provider: "local"}
+	if _, err := s.store.TouchIdentity(t.Context(), store.DefaultWorkspace, store.Identity{Issuer: "https://fixtures.test", Subject: "ada", Email: id.Email, Name: id.Name, Provider: "local"}); err != nil {
+		t.Fatal(err)
+	}
+	sid, csrf = signIn(t, s, id)
+	return sid, csrf, id
+}
+
+// registerClient registers a public client by name and answers its id.
+func registerClient(t *testing.T, s *testServer, name string) string {
+	t.Helper()
+	rec := do(t, s, "POST", "/oauth/register", `{"client_name":"`+name+`","redirect_uris":["https://claude.ai/api/mcp/auth_callback"]}`, false)
+	var reg struct {
+		ClientID string `json:"client_id"`
+	}
+	if rec.Code != http.StatusCreated || json.Unmarshal(rec.Body.Bytes(), &reg) != nil || reg.ClientID == "" {
+		t.Fatalf("register %s: %d %s", name, rec.Code, rec.Body.String())
+	}
+	return reg.ClientID
+}
+
+func pkceChallenge(verifier string) string {
+	sum := sha256.Sum256([]byte(verifier))
+	return base64.RawURLEncoding.EncodeToString(sum[:])
+}
+
+func authorizeQuery(clientID, scope, challenge string) url.Values {
+	return url.Values{"response_type": {"code"}, "client_id": {clientID}, "redirect_uri": {"https://claude.ai/api/mcp/auth_callback"}, "state": {"xyz"}, "code_challenge": {challenge}, "code_challenge_method": {"S256"}, "scope": {scope}}
+}
+
+func tokenRequest(s *testServer, v url.Values) *httptest.ResponseRecorder {
+	req := httptest.NewRequest("POST", "/oauth/token", strings.NewReader(v.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, req)
+	return rec
+}
+
+// authorizeCode has the person allow the client and answers the code.
+func authorizeCode(t *testing.T, s *testServer, sid, csrf, clientID string) string {
+	t.Helper()
+	v := authorizeQuery(clientID, "projects:read", pkceChallenge(strings.Repeat("v", 43)))
+	v.Set("csrf", csrf)
+	v.Set("decision", "allow")
+	req := httptest.NewRequest("POST", "/oauth/authorize", strings.NewReader(v.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(&http.Cookie{Name: "shpyrd_session", Value: sid})
+	rec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, req)
+	loc, _ := url.Parse(rec.Header().Get("Location"))
+	if rec.Code != http.StatusFound || loc == nil || loc.Query().Get("code") == "" {
+		t.Fatalf("authorize: %d %s", rec.Code, rec.Header().Get("Location"))
+	}
+	return loc.Query().Get("code")
+}
+
+// connect has the person allow the client and exchanges the code; it
+// answers the access and the refresh token.
+func connect(t *testing.T, s *testServer, sid, csrf, clientID string) (access, refresh string) {
+	t.Helper()
+	code := authorizeCode(t, s, sid, csrf, clientID)
+	rec := tokenRequest(s, url.Values{"grant_type": {"authorization_code"}, "client_id": {clientID}, "code": {code}, "code_verifier": {strings.Repeat("v", 43)}, "redirect_uri": {"https://claude.ai/api/mcp/auth_callback"}})
+	var tok struct {
+		Access  string `json:"access_token"`
+		Refresh string `json:"refresh_token"`
+	}
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &tok) != nil || tok.Refresh == "" {
+		t.Fatalf("exchange: %d %s", rec.Code, rec.Body.String())
+	}
+	return tok.Access, tok.Refresh
 }
 
 // Without a license in force the MCP server is not there: its routes answer

@@ -495,6 +495,13 @@ func TestOAuthRecords(t *testing.T) {
 			if got, err := s.OAuthTokenByHash(ctx, "r1"); err != nil || got.ID != tok.ID || got.ClientName != "Claude" {
 				t.Errorf("by hash: %+v %v", got, err)
 			}
+			// A connection is found by its id, in its own workspace, while it is live.
+			if got, err := s.OAuthTokenByID(ctx, ws, tok.ID); err != nil || got.ID != tok.ID || got.Subject != "principal-ada" || got.ClientName != "Claude" {
+				t.Errorf("by id: %+v %v", got, err)
+			}
+			if _, err := s.OAuthTokenByID(ctx, ws, "no-such-connection"); !errors.Is(err, ErrNotFound) {
+				t.Errorf("unknown id: %v", err)
+			}
 			if err := s.RotateOAuthToken(ctx, tok.ID, "r2", time.Now().Add(2*time.Hour)); err != nil {
 				t.Fatal(err)
 			}
@@ -504,8 +511,15 @@ func TestOAuthRecords(t *testing.T) {
 			if got, err := s.OAuthTokenByHash(ctx, "r2"); err != nil || got.LastUsedAt == nil {
 				t.Errorf("rotated: %+v %v", got, err)
 			}
-			if _, err := s.CreateOAuthToken(ctx, ws, OAuthToken{ClientID: "cl_1", Email: "bob@x.test", Hash: "r3", ExpiresAt: time.Now().Add(-time.Minute)}); err != nil {
+			if got, err := s.OAuthTokenByID(ctx, ws, tok.ID); err != nil || got.ID != tok.ID {
+				t.Errorf("by id after rotation: %+v %v", got, err)
+			}
+			expired, err := s.CreateOAuthToken(ctx, ws, OAuthToken{ClientID: "cl_1", Email: "bob@x.test", Hash: "r3", ExpiresAt: time.Now().Add(-time.Minute)})
+			if err != nil {
 				t.Fatal(err)
+			}
+			if _, err := s.OAuthTokenByID(ctx, ws, expired.ID); !errors.Is(err, ErrNotFound) {
+				t.Errorf("expired id: %v", err)
 			}
 			if _, err := s.OAuthTokenByHash(ctx, "r3"); !errors.Is(err, ErrNotFound) {
 				t.Errorf("expired token: %v", err)
@@ -519,8 +533,89 @@ func TestOAuthRecords(t *testing.T) {
 			if err := s.DeleteOAuthToken(ctx, ws, tok.ID); err != nil {
 				t.Fatal(err)
 			}
+			if _, err := s.OAuthTokenByID(ctx, ws, tok.ID); !errors.Is(err, ErrNotFound) {
+				t.Errorf("deleted id: %v", err)
+			}
 			if err := s.DeleteOAuthToken(ctx, ws, tok.ID); !errors.Is(err, ErrNotFound) {
 				t.Errorf("delete twice: %v", err)
+			}
+		})
+	}
+}
+
+// A workspace holds a bounded number of clients: at the limit, the oldest
+// unused ones past the cutoff make room, and the ones with a refresh token
+// or an unexpired code never do.
+func TestOAuthClientLimit(t *testing.T) {
+	for name, open := range implementations(t) {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			s := open(t)
+			ws := DefaultWorkspace
+			w, _ := s.Workspace(ctx, ws)
+			if _, err := s.CreateWorkspace(ctx, Workspace{Slug: "other", Name: "Other", Address: "other.shpyrd.test"}); err != nil {
+				t.Fatal(err)
+			}
+			past, future := time.Now().Add(-time.Hour), time.Now().Add(time.Hour)
+			reg := func(slug, id string, max int, cutoff time.Time) error {
+				_, err := s.RegisterOAuthClient(ctx, slug, OAuthClient{ClientID: id, Name: id, RedirectURIs: []string{"https://x.test/cb"}}, max, cutoff)
+				return err
+			}
+			has := func(id string) bool { _, err := s.OAuthClientByID(ctx, id); return err == nil }
+			for _, id := range []string{"used", "waiting", "old1", "old2"} {
+				if err := reg(ws, id, 4, past); err != nil {
+					t.Fatalf("register %s: %v", id, err)
+				}
+			}
+			if _, err := s.CreateOAuthToken(ctx, ws, OAuthToken{ClientID: "used", Email: "a@x.test", Hash: "h-used", ExpiresAt: time.Now().Add(time.Hour)}); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.PutOAuthCode(ctx, OAuthCode{Hash: "c-waiting", WorkspaceID: w.ID, ClientID: "waiting", Email: "a@x.test", RedirectURI: "r", CodeChallenge: "c", ExpiresAt: time.Now().Add(time.Minute)}); err != nil {
+				t.Fatal(err)
+			}
+			// At the limit and nothing older than the cutoff: refused, nothing stored or removed.
+			if err := reg(ws, "new1", 4, past); !errors.Is(err, ErrFull) {
+				t.Fatalf("at the limit: %v, want ErrFull", err)
+			}
+			if has("new1") || !has("old1") || !has("old2") {
+				t.Errorf("a refused registration changed the clients")
+			}
+			// Another workspace is not at its limit.
+			if err := reg("other", "elsewhere", 4, past); err != nil {
+				t.Errorf("another workspace: %v", err)
+			}
+			// Past the cutoff: the oldest unused makes room, one at a time.
+			if err := reg(ws, "new1", 4, future); err != nil {
+				t.Fatalf("after the cutoff: %v", err)
+			}
+			if has("old1") || !has("old2") || !has("new1") {
+				t.Errorf("old1 should be removed alone: old1=%v old2=%v new1=%v", has("old1"), has("old2"), has("new1"))
+			}
+			if err := reg(ws, "new2", 4, future); err != nil {
+				t.Fatal(err)
+			}
+			// Only the connected and the waiting clients, and the new ones, are left: nothing else can go.
+			if err := reg(ws, "new3", 3, future); err != nil {
+				t.Fatalf("lower limit: %v", err)
+			}
+			if !has("used") || !has("waiting") {
+				t.Fatalf("a client with a token or a code waiting was removed")
+			}
+			if err := reg(ws, "new4", 2, future); !errors.Is(err, ErrFull) {
+				t.Errorf("only protected clients can be removed: %v, want ErrFull", err)
+			}
+			if !has("used") || !has("waiting") {
+				t.Errorf("a refused registration removed a protected client")
+			}
+			// An expired code protects nothing.
+			if err := s.PutOAuthCode(ctx, OAuthCode{Hash: "c-gone", WorkspaceID: w.ID, ClientID: "new3", Email: "a@x.test", RedirectURI: "r", CodeChallenge: "c", ExpiresAt: time.Now().Add(-time.Minute)}); err != nil {
+				t.Fatal(err)
+			}
+			if err := reg(ws, "new5", 4, future); err != nil {
+				t.Fatal(err)
+			}
+			if err := reg(ws, "new5", 99, future); !errors.Is(err, ErrConflict) {
+				t.Errorf("a client id taken: %v, want ErrConflict", err)
 			}
 		})
 	}

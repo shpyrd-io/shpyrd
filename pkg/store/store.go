@@ -661,6 +661,12 @@ type OAuthToken struct {
 // OAuth is the OAuth 2.1 server's part of the Store (RFC-0032).
 type OAuth interface {
 	CreateOAuthClient(ctx context.Context, ws string, c OAuthClient) (*OAuthClient, error)
+	// RegisterOAuthClient stores a client like CreateOAuthClient, with at
+	// most max clients in the workspace. At the limit it first removes, the
+	// oldest first and only as many as it needs, the clients created before
+	// unusedBefore that have no refresh token and no unexpired code; when
+	// that leaves no room it stores nothing and answers ErrFull.
+	RegisterOAuthClient(ctx context.Context, ws string, c OAuthClient, max int, unusedBefore time.Time) (*OAuthClient, error)
 	// OAuthClientByID finds a client of any workspace by its client_id.
 	OAuthClientByID(ctx context.Context, clientID string) (*OAuthClient, error)
 	// PutOAuthCode stores a code by its hash; TakeOAuthCode returns and
@@ -672,6 +678,11 @@ type OAuth interface {
 	// OAuthTokenByHash finds a live refresh token; ErrNotFound when it is
 	// unknown or expired.
 	OAuthTokenByHash(ctx context.Context, hash string) (*OAuthToken, error)
+	// OAuthTokenByID finds a live refresh token of the workspace by its
+	// id, the connection's reference that stays the same across rotation;
+	// ErrNotFound when it is unknown, removed, of another workspace or
+	// expired.
+	OAuthTokenByID(ctx context.Context, ws, id string) (*OAuthToken, error)
 	// RotateOAuthToken replaces a token's hash (refresh token rotation)
 	// and records the use.
 	RotateOAuthToken(ctx context.Context, id, newHash string, expiresAt time.Time) error

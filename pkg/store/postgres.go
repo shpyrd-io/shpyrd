@@ -1698,6 +1698,54 @@ func (p *Postgres) CreateOAuthClient(ctx context.Context, ws string, c OAuthClie
 	return out, err
 }
 
+func (p *Postgres) RegisterOAuthClient(ctx context.Context, ws string, c OAuthClient, max int, unusedBefore time.Time) (*OAuthClient, error) {
+	if c.ClientID == "" {
+		return nil, errors.New("client id is required")
+	}
+	tx, err := p.pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	wsID, err := p.wsID(ctx, tx, ws)
+	if err != nil {
+		return nil, err
+	}
+	// One registration at a time per workspace, on any replica, so that
+	// the count and the insert agree.
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('oauth-clients:' || $1::text))`, wsID); err != nil {
+		return nil, err
+	}
+	var have int
+	if err := tx.QueryRow(ctx, `SELECT count(*) FROM oauth_clients WHERE workspace_id = $1`, wsID).Scan(&have); err != nil {
+		return nil, err
+	}
+	if need := have - max + 1; need > 0 {
+		tag, err := tx.Exec(ctx, `DELETE FROM oauth_clients WHERE id IN (
+			SELECT c.id FROM oauth_clients c
+			WHERE c.workspace_id = $1 AND c.created_at < $2
+			  AND NOT EXISTS (SELECT 1 FROM oauth_tokens t WHERE t.client_id = c.client_id)
+			  AND NOT EXISTS (SELECT 1 FROM oauth_codes k WHERE k.client_id = c.client_id AND k.expires_at > now())
+			ORDER BY c.created_at LIMIT $3)`, wsID, unusedBefore, need)
+		if err != nil {
+			return nil, err
+		}
+		if int(tag.RowsAffected()) < need {
+			return nil, ErrFull
+		}
+	}
+	uris, _ := json.Marshal(dedupe(c.RedirectURIs))
+	out, err := scanOAuthClient(tx.QueryRow(ctx, `INSERT INTO oauth_clients (id, workspace_id, client_id, secret_hash, name, redirect_uris) VALUES ($1, $2, $3, $4, $5, $6) RETURNING `+oclientColumns,
+		newID(), wsID, c.ClientID, c.SecretHash, c.Name, uris))
+	if isUnique(err) {
+		return nil, ErrConflict
+	}
+	if err != nil {
+		return nil, err
+	}
+	return out, tx.Commit(ctx)
+}
+
 func (p *Postgres) OAuthClientByID(ctx context.Context, clientID string) (*OAuthClient, error) {
 	return scanOAuthClient(p.pool.QueryRow(ctx, `SELECT `+oclientColumns+` FROM oauth_clients WHERE client_id = $1`, clientID))
 }
@@ -1763,6 +1811,15 @@ func (p *Postgres) CreateOAuthToken(ctx context.Context, ws string, t OAuthToken
 
 func (p *Postgres) OAuthTokenByHash(ctx context.Context, hash string) (*OAuthToken, error) {
 	return scanOAuthToken(p.pool.QueryRow(ctx, otokenSelect+` WHERE t.hash = $1 AND t.expires_at > now()`, hash))
+}
+
+func (p *Postgres) OAuthTokenByID(ctx context.Context, ws, id string) (*OAuthToken, error) {
+	wsID, err := p.wsID(ctx, p.pool, ws)
+	if err != nil {
+		return nil, err
+	}
+	t, err := scanOAuthToken(p.pool.QueryRow(ctx, otokenSelect+` WHERE t.id = $1 AND t.workspace_id = $2 AND t.expires_at > now()`, id, wsID))
+	return t, notFoundOnBadID(err)
 }
 
 func (p *Postgres) RotateOAuthToken(ctx context.Context, id, newHash string, expiresAt time.Time) error {

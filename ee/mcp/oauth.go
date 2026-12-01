@@ -36,11 +36,14 @@ import (
 // consent page needs the dashboard session, nothing else.
 
 const (
-	oauthTokenType   = "shpyrd-oauth" // the JWT header's typ
-	oauthAccessTTL   = time.Hour
-	oauthRefreshTTL  = 30 * 24 * time.Hour
-	oauthCodeTTL     = 5 * time.Minute
-	oauthClientCap   = 1000 // registrations per workspace, against flooding
+	oauthTokenType  = "shpyrd-oauth" // the JWT header's typ
+	oauthAccessTTL  = time.Hour
+	oauthRefreshTTL = 30 * 24 * time.Hour
+	oauthCodeTTL    = 5 * time.Minute
+	oauthClientCap  = 1000 // registrations per workspace, against flooding
+	// oauthClientGrace is how long a registration that led to no
+	// connection is kept when its workspace is at the cap.
+	oauthClientGrace = 24 * time.Hour
 	oauthMaxRedirect = 8
 )
 
@@ -64,8 +67,11 @@ type oauthClaims struct {
 	Workspace string `json:"ws"`
 	Scope     string `json:"scope"`
 	ClientID  string `json:"client_id"`
-	IssuedAt  int64  `json:"iat"`
-	ExpiresAt int64  `json:"exp"`
+	// Connection is the id of the connection (the refresh token's row) the
+	// token was issued for; it stays the same when the refresh token rotates.
+	Connection string `json:"conn"`
+	IssuedAt   int64  `json:"iat"`
+	ExpiresAt  int64  `json:"exp"`
 }
 
 // oauthIssuer is the authorization server's identity: the workspace's
@@ -168,7 +174,11 @@ func (s *server) oauthRegister(c *gin.Context) {
 	if len(name) > 80 {
 		name = name[:80]
 	}
-	client, err := s.h.Store().CreateOAuthClient(c.Request.Context(), ws.Slug, store.OAuthClient{ClientID: clientID, SecretHash: secretHash, Name: firstNonEmpty(name, "an MCP client"), RedirectURIs: req.RedirectURIs})
+	client, err := s.h.Store().RegisterOAuthClient(c.Request.Context(), ws.Slug, store.OAuthClient{ClientID: clientID, SecretHash: secretHash, Name: firstNonEmpty(name, "an MCP client"), RedirectURIs: req.RedirectURIs}, oauthClientCap, time.Now().Add(-oauthClientGrace))
+	if errors.Is(err, store.ErrFull) {
+		oauthError(c, http.StatusTooManyRequests, "temporarily_unavailable", "this workspace has too many registered clients; try again later")
+		return
+	}
 	if err != nil {
 		oauthError(c, http.StatusBadGateway, "server_error", err.Error())
 		return
@@ -325,9 +335,9 @@ func (s *server) oauthAuthorize(c *gin.Context) {
 }
 
 // consentPage asks the person to allow the client what it asked for.
-// The name and the mark are the client's own say (it registered itself);
-// the host its answer goes to is named beside them, and that it cannot
-// make up.
+// The name is the client's own say (it registered itself) and the page
+// draws no brand mark for it, only its initial; the host its answer goes
+// to is named beside it, and that it cannot make up.
 func (s *server) consentPage(c *gin.Context, p *authorizeParams, id ext.Identity, csrf string) {
 	ws, _ := s.h.TenantOf(c)
 	scopeText := map[string]string{
@@ -337,7 +347,6 @@ func (s *server) consentPage(c *gin.Context, p *authorizeParams, id ext.Identity
 	page := pages.ConsentPage{
 		Title:     "Allow " + p.client.Name + "?",
 		Client:    p.client.Name,
-		Icon:      clientMark(p.client.Name),
 		Initial:   initialOf(p.client.Name),
 		Workspace: firstNonEmpty(ws.Name, "this workspace"),
 		Account:   firstNonEmpty(id.Email, id.Name),
@@ -361,33 +370,8 @@ func (s *server) consentPage(c *gin.Context, p *authorizeParams, id ext.Identity
 	c.Data(http.StatusOK, "text/html; charset=utf-8", []byte(pages.HTML(pages.Consent, page)))
 }
 
-// clientMark is the mark the consent page has for a client, by the name
-// it gave itself; "" for one it has none for.
-func clientMark(name string) string {
-	n := strings.ToLower(name)
-	for _, m := range []struct {
-		mark  string
-		names []string
-	}{
-		{"claude", []string{"claude"}},
-		{"openai", []string{"chatgpt", "openai", "codex"}},
-		{"gemini", []string{"gemini"}},
-		{"copilot", []string{"copilot"}},
-		{"cursor", []string{"cursor"}},
-		{"vscode", []string{"vs code", "vscode", "visual studio code"}},
-		{"warp", []string{"warp"}},
-	} {
-		for _, word := range m.names {
-			if strings.Contains(n, word) {
-				return m.mark
-			}
-		}
-	}
-	return ""
-}
-
-// initialOf is the first letter of a name, as the mark of a client the
-// page has none for.
+// initialOf is the first letter of a name, the mark the page draws for a
+// client.
 func initialOf(name string) string {
 	for _, r := range strings.TrimSpace(name) {
 		return strings.ToUpper(string(r))
@@ -564,36 +548,48 @@ func (s *server) issueTokens(c *gin.Context, ws *store.Workspace, client *store.
 		return
 	}
 	now := time.Now()
-	claims := oauthClaims{
-		Issuer: s.oauthIssuer(c), Subject: person.ID, Audience: s.mcpResource(c), Email: person.Email, Name: person.Name,
-		Workspace: ws.Slug, Scope: scope, ClientID: client.ClientID, IssuedAt: now.Unix(), ExpiresAt: now.Add(oauthAccessTTL).Unix(),
-	}
-	access, err := s.h.Sign(oauthTokenType, claims)
-	if err != nil {
-		oauthError(c, http.StatusInternalServerError, "server_error", err.Error())
-		return
-	}
 	refresh := oauthRandom(32)
+	// The refresh token is stored before the answer: a new connection gets
+	// its id then, and a rotation keeps the id it has.
+	access := func(connection string) (string, error) {
+		return s.h.Sign(oauthTokenType, oauthClaims{
+			Issuer: s.oauthIssuer(c), Subject: person.ID, Audience: s.mcpResource(c), Email: person.Email, Name: person.Name,
+			Workspace: ws.Slug, Scope: scope, ClientID: client.ClientID, Connection: connection, IssuedAt: now.Unix(), ExpiresAt: now.Add(oauthAccessTTL).Unix(),
+		})
+	}
+	var signed string
 	if previous != nil {
+		signed, err = access(previous.ID)
+		if err != nil {
+			oauthError(c, http.StatusInternalServerError, "server_error", err.Error())
+			return
+		}
 		if err := s.h.Store().RotateOAuthToken(ctx, previous.ID, hashToken(refresh), now.Add(oauthRefreshTTL)); err != nil {
 			oauthError(c, http.StatusBadGateway, "server_error", err.Error())
 			return
 		}
 	} else {
-		if _, err := s.h.Store().CreateOAuthToken(ctx, ws.Slug, store.OAuthToken{ClientID: client.ClientID, Email: person.Email, Subject: person.ID, Scope: scope, Hash: hashToken(refresh), ExpiresAt: now.Add(oauthRefreshTTL)}); err != nil {
+		created, err := s.h.Store().CreateOAuthToken(ctx, ws.Slug, store.OAuthToken{ClientID: client.ClientID, Email: person.Email, Subject: person.ID, Scope: scope, Hash: hashToken(refresh), ExpiresAt: now.Add(oauthRefreshTTL)})
+		if err != nil {
 			oauthError(c, http.StatusBadGateway, "server_error", err.Error())
+			return
+		}
+		if signed, err = access(created.ID); err != nil {
+			_ = s.h.Store().DeleteOAuthToken(ctx, ws.Slug, created.ID)
+			oauthError(c, http.StatusInternalServerError, "server_error", err.Error())
 			return
 		}
 		s.h.AuditActor(c, person.Email, "oauth.token.issued", client.Name, "scope "+scope)
 	}
 	c.Header("Cache-Control", "no-store")
 	c.JSON(http.StatusOK, gin.H{
-		"access_token": access, "token_type": "Bearer", "expires_in": int(oauthAccessTTL.Seconds()),
+		"access_token": signed, "token_type": "Bearer", "expires_in": int(oauthAccessTTL.Seconds()),
 		"refresh_token": refresh, "scope": scope,
 	})
 }
 
-// oauthRevoke is POST /oauth/revoke (RFC 7009): a refresh token stops.
+// oauthRevoke is POST /oauth/revoke (RFC 7009): a refresh token stops, and
+// with it the access tokens issued for its connection.
 func (s *server) oauthRevoke(c *gin.Context) {
 	client, ok := s.clientAuth(c)
 	if !ok {
@@ -608,32 +604,73 @@ func (s *server) oauthRevoke(c *gin.Context) {
 	c.Status(http.StatusOK) // always: RFC 7009 §2.2
 }
 
-// identifyWithOAuth accepts one of our access tokens as the request's
-// identity: the person it was issued to, with their roles narrowed to the
-// token's scope. It returns false for anything that is not such a token.
-func (s *server) identifyWithOAuth(c *gin.Context) bool {
+// accessTokenOf returns the claims of one of our access tokens that the
+// request carries as its bearer; ok is false for anything that is not such
+// a token (a personal API token, the admin token, any other string).
+func (s *server) accessTokenOf(c *gin.Context) (oauthClaims, bool) {
+	var claims oauthClaims
 	tok := bearerOf(c)
 	if tok == "" || api.IsAPIToken(tok) || strings.Count(tok, ".") != 2 || !strings.HasPrefix(tok, "eyJ") {
+		return claims, false
+	}
+	if err := s.h.Verify(tok, oauthTokenType, &claims); err != nil {
+		return claims, false
+	}
+	return claims, true
+}
+
+// refuseAccessToken answers a request to the workspace API that carries
+// one of our access tokens: it is for the MCP endpoint only. It returns
+// false for anything that is not such a token, so the other ways of
+// identifying the request go on.
+func (s *server) refuseAccessToken(c *gin.Context) bool {
+	if _, ok := s.accessTokenOf(c); !ok {
 		return false
 	}
-	var claims oauthClaims
-	if err := s.h.Verify(tok, oauthTokenType, &claims); err != nil {
+	abort(c, http.StatusForbidden, errors.New("this access token is for the MCP endpoint only"))
+	return true
+}
+
+// invalidToken refuses the MCP request's access token with the challenge
+// that tells the client to authorize again or refresh.
+func invalidToken(c *gin.Context, status int, desc string) {
+	c.Header("WWW-Authenticate", fmt.Sprintf(`Bearer realm="shpyrd", error="invalid_token", error_description="%s"`, desc))
+	abort(c, status, errors.New(desc))
+}
+
+// identifyWithOAuth accepts one of our access tokens as the identity of a
+// request to the MCP endpoint: the person it was issued to, with their
+// roles narrowed to the token's scope. It returns false for anything that
+// is not such a token.
+func (s *server) identifyWithOAuth(c *gin.Context) bool {
+	claims, ok := s.accessTokenOf(c)
+	if !ok {
 		return false
 	}
 	if time.Now().Unix() > claims.ExpiresAt {
-		c.Header("WWW-Authenticate", `Bearer realm="shpyrd", error="invalid_token", error_description="expired"`)
-		abort(c, http.StatusUnauthorized, errors.New("the access token expired; refresh it"))
+		invalidToken(c, http.StatusUnauthorized, "the access token expired; refresh it")
+		return true
+	}
+	if claims.Audience != s.mcpResource(c) {
+		invalidToken(c, http.StatusUnauthorized, "this token was not issued for this MCP endpoint")
 		return true
 	}
 	ws, err := s.h.TenantOf(c)
 	if err != nil || ws.Slug != claims.Workspace {
-		abort(c, http.StatusUnauthorized, errors.New("this token belongs to another workspace"))
+		invalidToken(c, http.StatusUnauthorized, "this token belongs to another workspace")
 		return true
 	}
 	ctx := c.Request.Context()
+	// The connection the token was issued for must still be live: cutting
+	// it stops its access tokens at once.
+	conn, err := s.h.Store().OAuthTokenByID(ctx, ws.Slug, claims.Connection)
+	if claims.Connection == "" || err != nil || conn.ClientID != claims.ClientID || conn.Subject != claims.Subject {
+		invalidToken(c, http.StatusUnauthorized, "the connection this token was issued for is not active; authorize again or refresh")
+		return true
+	}
 	person, err := s.h.Store().GetIdentity(ctx, ws.Slug, claims.Subject)
 	if err != nil || person.ID != claims.Subject || person.Subject == "" || person.Status == store.StatusSuspended {
-		abort(c, http.StatusUnauthorized, errors.New("the token's owner is not available"))
+		invalidToken(c, http.StatusUnauthorized, "the token's owner is not available")
 		return true
 	}
 	owner := ext.Identity{Subject: person.ID, Issuer: person.Issuer, ExternalSubject: person.Subject, FederatedConnector: person.Connector, Email: person.Email, Name: person.Name, Provider: person.Provider, Groups: person.Groups}
@@ -706,8 +743,8 @@ func (s *server) listConnections(c *gin.Context) {
 }
 
 // deleteConnection is DELETE /api/workspace/connections/:id: the person
-// (or an admin) revokes a client's refresh token; access tokens already
-// issued stop within the hour.
+// (or an admin) cuts a connection: its refresh token and the access
+// tokens issued for it stop at once.
 func (s *server) deleteConnection(c *gin.Context) {
 	roles, _ := s.h.RolesOf(c)
 	id, _ := ext.IdentityFrom(c)

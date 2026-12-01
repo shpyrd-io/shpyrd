@@ -4,11 +4,15 @@ type: glossary
 title: Glossary
 status: active
 date: 2026-12-01
-related: [shpyrd-dec-001, shpyrd-dec-002, shpyrd-spec-001, shpyrd-spec-002, shpyrd-spec-003, shpyrd-spec-004, shpyrd-spec-008]
+related: [shpyrd-dec-001, shpyrd-dec-002, shpyrd-spec-001, shpyrd-spec-002, shpyrd-spec-003, shpyrd-spec-004, shpyrd-spec-007, shpyrd-spec-008]
 ---
 
 Terms specific to this repository, in alphabetical order. Terms shared by
 several repositories are defined in the workspace and only referenced here.
+
+**Access token (of a connection).** The short-lived credential the platform
+gives an assistant for a connection. It is accepted at the workspace's MCP
+endpoint only, and only while its connection is live. See shpyrd-spec-007.
 
 **Builder (of a project).** The image a project that composes its build is
 built with, made by the build system from the buildpacks the project uses
@@ -21,6 +25,11 @@ collection can remove the builders no longer in use. See shpyrd-spec-003.
 
 **Catalog.** The repository of entry folders, published as an index the
 server reads, from which projects are made. See shpyrd-spec-001.
+
+**Connection (of an assistant).** What a person grants an assistant when
+they consent to it using their workspace: a refresh token and the access
+tokens issued from it, for one registered client. The person or the client
+can cut it. See shpyrd-spec-007.
 
 **Entry.** One application of the catalog: a folder with a `shpyrd.yaml`
 that says what it is, where its code is, how it runs and what it asks.

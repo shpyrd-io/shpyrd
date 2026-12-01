@@ -68,8 +68,9 @@ type Host interface {
 
 	// EdgePage answers with one of the server's own pages.
 	EdgePage(c *gin.Context, status int, title, message string)
-	// ServeAPI performs a GET against the API in-process, as the same
-	// caller (their Authorization travels along).
+	// ServeAPI performs a GET against the API in-process, as the caller the
+	// request was already identified as. The caller travels in the call
+	// itself, not in a header, so nothing a client sends stands for it.
 	ServeAPI(c *gin.Context, path string) (int, []byte)
 
 	Audit(c *gin.Context, project, action, target, detail string)
@@ -136,13 +137,30 @@ func (h *host) EdgePage(c *gin.Context, status int, title, message string) {
 	h.s.edgePage(c, status, title, message, nil)
 }
 
+// inProcessKey is the request context's key for the caller of an in-process
+// call (ServeAPI). The key's type is private to this package and a request
+// from the network has no way to set a value in its context, so only code
+// in the server can make the API accept a caller this way.
+type inProcessKey struct{}
+
+// inProcessCaller is who an in-process call acts as.
+type inProcessCaller struct {
+	identity ext.Identity
+	roles    authz.Roles
+}
+
 func (h *host) ServeAPI(c *gin.Context, path string) (int, []byte) {
 	req := httptest.NewRequest(http.MethodGet, path, nil)
 	req.Host = c.Request.Host
-	req.Header.Set("Authorization", c.GetHeader("Authorization"))
-	req.Header.Set("X-Shpyrd-Token", c.GetHeader("X-Shpyrd-Token"))
 	req.Header.Set("Accept", "application/json")
 	req.RemoteAddr = c.Request.RemoteAddr
+	if id, ok := ext.IdentityFrom(c); ok {
+		roles, err := h.s.rolesOf(c)
+		if err != nil {
+			return http.StatusBadGateway, nil
+		}
+		req = req.WithContext(context.WithValue(req.Context(), inProcessKey{}, inProcessCaller{identity: id, roles: roles}))
+	}
 	if xff := c.GetHeader("X-Forwarded-For"); xff != "" {
 		req.Header.Set("X-Forwarded-For", xff)
 	}
