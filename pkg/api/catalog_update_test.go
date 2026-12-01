@@ -868,10 +868,20 @@ func TestADeployWithTheNoteOfARollbackIsNoRollback(t *testing.T) {
 // what the tests below leave on the App after a rollback is what it writes.
 func (v *versionedCatalog) reconciler() func(*shpyrdv1.App) *shpyrdv1.App {
 	v.t.Helper()
+	ws, err := v.s.store.Workspace(context.Background(), store.DefaultWorkspace)
+	if err != nil {
+		v.t.Fatal(err)
+	}
 	r := &controller.AppReconciler{
 		Client: v.cr, APIReader: v.cr, Scheme: v.cr.Scheme(), Recorder: record.NewFakeRecorder(1000), Kube: kubefake.NewSimpleClientset(),
 		ProcessTypes: func(context.Context, string) []string { return nil },
-		Config:       controller.Config{Domain: "example.test", RegistryHost: "10.96.0.50:5000"}.Defaults(),
+		Config: controller.Config{Domain: "example.test", RegistryHost: "10.96.0.50:5000",
+			WorkspaceID: func(slug string) string {
+				if slug == store.DefaultWorkspace {
+					return ws.ID
+				}
+				return ""
+			}}.Defaults(),
 	}
 	return func(app *shpyrdv1.App) *shpyrdv1.App {
 		v.t.Helper()
