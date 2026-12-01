@@ -28,6 +28,7 @@ import (
 	"github.com/shpyrd-io/shpyrd/pkg/ext"
 	"github.com/shpyrd-io/shpyrd/pkg/gitauth"
 	"github.com/shpyrd-io/shpyrd/pkg/ids"
+	"github.com/shpyrd-io/shpyrd/pkg/imagescope"
 	"github.com/shpyrd-io/shpyrd/pkg/project"
 	"github.com/shpyrd-io/shpyrd/pkg/store"
 )
@@ -637,8 +638,9 @@ func (s *Server) createProject(c *gin.Context, req CreateAppRequest, decorate fu
 	short := ids.Short(id)
 	labels := project.NamespaceLabelsFor(ws.Slug, ws.ID, id, slug, short)
 	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
-		Name:   project.IDNamespace(id),
-		Labels: labels,
+		Name:        project.IDNamespace(id),
+		Labels:      labels,
+		Annotations: map[string]string{imagescope.AnnotationRepositories: newImageRecord(ws.ID, short).Encode()},
 	}}
 	app := &shpyrdv1.App{
 		ObjectMeta: metav1.ObjectMeta{Name: short, Namespace: ns.Name, Labels: labels},
@@ -942,7 +944,10 @@ func (s *Server) deployApp(c *gin.Context) {
 	app, err := s.mutateApp(c, func(a *shpyrdv1.App) error {
 		switch {
 		case req.Image != "":
-			a.Spec.Image = req.Image
+			if refusal := s.vetImage(c.Request.Context(), a, req.Image, false); refusal != nil {
+				return refusal
+			}
+			setSpecImage(&a.Spec, req.Image)
 		case hasGit:
 			if !moved {
 				// Not checked, as the same repository: it must still be.
@@ -954,7 +959,7 @@ func (s *Server) deployApp(c *gin.Context) {
 					return errRepositoryChanged
 				}
 			}
-			a.Spec.Image = ""
+			setSpecImage(&a.Spec, "")
 			if req.Git.Revision == "" {
 				req.Git.Revision = "main"
 			}
@@ -982,7 +987,7 @@ func (s *Server) deployApp(c *gin.Context) {
 			delete(a.Annotations, shpyrdv1.AnnotationGitCommit)
 			delete(a.Annotations, shpyrdv1.AnnotationGitCommitRef)
 		case hasBlob:
-			a.Spec.Image = ""
+			setSpecImage(&a.Spec, "")
 			a.Spec.Source = &shpyrdv1.Source{Blob: req.Blob, SubPath: req.SubPath}
 		}
 		if a.Spec.Source == nil || a.Spec.Source.Git == nil {
@@ -1269,8 +1274,11 @@ func (s *Server) rollbackApp(c *gin.Context) {
 		if !req.Force && rolloutInProgress(a) {
 			return fmt.Errorf("%s; wait for it to finish, or roll back anyway with force (the rollout in progress is cancelled)", rolloutInProgressWords(a))
 		}
+		if refusal := s.vetImage(c.Request.Context(), a, target.Image, true); refusal != nil {
+			return refusal
+		}
 		// Pin the build and sizes; the controller restores the config vars snapshot.
-		a.Spec.Image = target.Image
+		setSpecImage(&a.Spec, target.Image)
 		restoreSizes(a, target)
 		a.Spec.Bindings = append([]shpyrdv1.Binding(nil), target.Bindings...)
 		if a.Annotations == nil {
@@ -1476,8 +1484,13 @@ func (s *Server) mutateApp(c *gin.Context, mutate func(*shpyrdv1.App) error) (*s
 		}
 		beforeExposure := app.Spec.Exposure
 		beforeDomains := slices.Clone(app.Spec.Domains)
+		beforeImage := app.Spec.Image
 		if err := mutate(app); err != nil {
 			status := http.StatusBadRequest
+			var refusal *imageRefusal
+			if errors.As(err, &refusal) {
+				status = refusal.status
+			}
 			if strings.Contains(err.Error(), "rolling out") || errors.Is(err, errRepositoryChanged) {
 				status = http.StatusConflict
 			}
@@ -1485,6 +1498,9 @@ func (s *Server) mutateApp(c *gin.Context, mutate func(*shpyrdv1.App) error) (*s
 			return nil, err
 		}
 		if err := s.vetAppDomains(c, app, beforeDomains); err != nil {
+			return nil, err
+		}
+		if err := s.vetAppImage(c, app, beforeImage); err != nil {
 			return nil, err
 		}
 		if err := s.checkExposure(c.Request.Context(), s.workspace(c), beforeExposure, app.Spec.Exposure); err != nil {

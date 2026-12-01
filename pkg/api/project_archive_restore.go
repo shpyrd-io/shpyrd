@@ -458,7 +458,7 @@ func (s *Server) applyArchiveConfiguration(ctx context.Context, app *shpyrdv1.Ap
 	// Recovery must restart the exact old deployment, even when its Git
 	// branch moved while the operation was in progress.
 	if m.Status.Image != "" {
-		spec.Image = m.Status.Image
+		setSpecImage(&spec, m.Status.Image)
 	}
 	spec.ID = current.Spec.ID
 	spec.Slug = current.Spec.Slug
@@ -473,7 +473,11 @@ func (s *Server) applyArchiveConfiguration(ctx context.Context, app *shpyrdv1.Ap
 			config[k] = v
 		}
 		spec.Globals = &shpyrdv1.Globals{Disabled: true}
-		spec.Image = m.Status.Image
+		setSpecImage(&spec, m.Status.Image)
+		// A restored project runs images of its own repositories only.
+		if refusal := s.vetImage(ctx, current, spec.Image, true); refusal != nil {
+			return refusal
+		}
 	}
 	for k, v := range m.Config {
 		config[k] = v

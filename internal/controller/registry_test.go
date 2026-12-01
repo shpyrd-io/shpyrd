@@ -21,7 +21,7 @@ import (
 // Secret, and BuildKit speaks TLS with its docker config mounted.
 func TestPrivateRegistryCredentials(t *testing.T) {
 	app := sampleApp("shop")
-	app.Spec.Image = "gru.ocir.io/ns/apps/shop@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	app.Spec.Image = "gru.ocir.io/ns/apps/default/shop@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	creds := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{Name: "shpyrd-registry", Namespace: "shpyrd-system"},
 		Type:       corev1.SecretTypeDockerConfigJson,
@@ -98,7 +98,7 @@ func TestPrivateRegistryCredentials(t *testing.T) {
 // Without credentials (the in-cluster registry) nothing changes.
 func TestNoRegistryCredentials(t *testing.T) {
 	app := sampleApp("plain")
-	app.Spec.Image = "10.96.0.50:5000/apps/plain@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	app.Spec.Image = "10.96.0.50:5000/apps/default/plain@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	r, c := newTestReconciler(t, app)
 	runReconcile(t, r, app)
 	dep := &appsv1.Deployment{}
