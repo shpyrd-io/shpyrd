@@ -276,6 +276,9 @@ func (l *layout) walk(img *image, d ocispec.Descriptor, depth int, seen map[dige
 		if err := json.Unmarshal(b, &ix); err != nil {
 			return fmt.Errorf("index %s: %w", d.Digest, err)
 		}
+		if len(ix.Manifests) == 0 {
+			return fmt.Errorf("index %s: it names no image", d.Digest)
+		}
 		img.successors[d.Digest] = ix.Manifests
 		for _, k := range ix.Manifests {
 			if !isManifest(k.MediaType) && !isIndex(k.MediaType) {

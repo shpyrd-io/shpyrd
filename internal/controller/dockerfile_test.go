@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/cgi"
@@ -26,6 +27,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	shpyrdv1 "github.com/shpyrd-io/shpyrd/api/v1alpha1"
+	"github.com/shpyrd-io/shpyrd/pkg/buildpush"
 	"github.com/shpyrd-io/shpyrd/pkg/buildtrust"
 	"github.com/shpyrd-io/shpyrd/pkg/gitauth"
 )
@@ -1041,7 +1043,7 @@ func TestOnlyTheJobsRepositoryIsAccepted(t *testing.T) {
 			if got.Status.Image != "" || len(got.Status.Releases) != 0 || got.Status.Phase != shpyrdv1.PhaseFailed {
 				t.Fatalf("a build deployed: phase=%q image=%q releases=%d (%s)", got.Status.Phase, got.Status.Image, len(got.Status.Releases), got.Status.Message)
 			}
-			if job.Annotations[shpyrdv1.AnnotationBuildImage] != "" || job.Annotations[shpyrdv1.AnnotationBuildFailure] == "" {
+			if job.Annotations[shpyrdv1.AnnotationBuildImage] != "" || job.Annotations[shpyrdv1.AnnotationBuildFailure] == "" || job.Annotations[shpyrdv1.AnnotationBuildFailedStep] != pushContainer {
 				t.Errorf("job annotations: %v", job.Annotations)
 			}
 			if bad := PlatformWordingFault(got.Status.Message); bad != "" {
@@ -1255,4 +1257,30 @@ func TestAFailedPushStepIsThePlatformsFault(t *testing.T) {
 			t.Errorf("message = %q", msg)
 		}
 	})
+}
+
+// A revision label never fails a build: whatever label the push step
+// reports, as it encodes it, the controller accepts, and the release carries
+// it; a label the push step cannot report is reported as none.
+func TestTheBuildsRevisionLabelDoesNotFailTheBuild(t *testing.T) {
+	good := testRepo + "@" + testDigest
+	for _, label := range []string{"v1.2+hotfix", "fix: thing", "versão açaí 日本", `a"b\c <d>&`, "restored archive", ""} {
+		t.Run(label, func(t *testing.T) {
+			report, err := json.Marshal(buildpush.Report{Image: good, Revision: label})
+			if err != nil {
+				t.Fatal(err)
+			}
+			app := dockerfileApp()
+			r, c := newTestReconciler(t, app)
+			runReconcile(t, r, app)
+			finishBuild(t, c, getJob(t, c, "app-dk", "dk-build-1"), 0, string(report))
+			got := runReconcile(t, r, app)
+			if got.Status.Image != good || got.Status.Phase != shpyrdv1.PhaseDeploying {
+				t.Fatalf("phase=%q image=%q (%s)", got.Status.Phase, got.Status.Image, got.Status.Message)
+			}
+			if ann := getJob(t, c, "app-dk", "dk-build-1").Annotations[shpyrdv1.AnnotationBuildRevision]; ann != label {
+				t.Errorf("recorded revision = %q", ann)
+			}
+		})
+	}
 }

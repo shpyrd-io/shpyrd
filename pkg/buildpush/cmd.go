@@ -3,7 +3,6 @@ package buildpush
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -11,6 +10,8 @@ import (
 	"os/signal"
 	"strings"
 	"syscall"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/shpyrd-io/shpyrd/pkg/buildtrust"
 )
@@ -67,13 +68,19 @@ func Main(args []string, stdout, stderr io.Writer) error {
 
 	var revision string
 	if revisionFile != "" {
-		b, err := os.ReadFile(revisionFile)
+		f, err := os.Open(revisionFile)
 		if err != nil {
 			return fail(KindConfig, fmt.Errorf("revision file: %w", err))
 		}
-		revision = strings.TrimSpace(string(b))
-		if len(b) > maxRevisionBytes || !validRevision(revision) {
-			return fail(KindConfig, errors.New("revision file: not a revision"))
+		b, err := io.ReadAll(io.LimitReader(f, 4*maxRevisionBytes))
+		f.Close()
+		if err != nil {
+			return fail(KindConfig, fmt.Errorf("revision file: %w", err))
+		}
+		// The revision is a label for people. One that is not a plain label
+		// is reported as none: the image is still saved.
+		if revision = strings.TrimSpace(string(b)); !ValidRevision(revision) {
+			revision = ""
 		}
 	}
 
@@ -93,13 +100,14 @@ func Main(args []string, stdout, stderr io.Writer) error {
 	return err
 }
 
-// validRevision says s is a revision as the platform records one: a commit,
-// or the label of an uploaded archive (words, so spaces); it may be empty.
-func validRevision(s string) bool {
+// ValidRevision says s is a revision label as the platform reports one: at
+// most 256 bytes of valid UTF-8 with no control characters. It may be empty.
+func ValidRevision(s string) bool {
+	if len(s) > maxRevisionBytes || !utf8.ValidString(s) {
+		return false
+	}
 	for _, r := range s {
-		switch {
-		case r >= '0' && r <= '9', r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r == '.', r == '_', r == '-', r == '/', r == ' ':
-		default:
+		if unicode.IsControl(r) {
 			return false
 		}
 	}

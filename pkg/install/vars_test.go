@@ -51,11 +51,11 @@ func TestTheBuildPushImageFollowsTheServerImageUnlessSet(t *testing.T) {
 	if d[VarBuildPushImage] != ServerImageRepo+":v0.1.0" {
 		t.Errorf("push image from the version = %q", d[VarBuildPushImage])
 	}
-	d = derivedVars(map[string]string{VarVersion: "v0.1.0", VarDomain: "x.test", VarServerImage: "shpyrd-cloud-server:dev"}, nil)
-	if d[VarBuildPushImage] != "shpyrd-cloud-server:dev" {
+	d = derivedVars(map[string]string{VarVersion: "v0.1.0", VarDomain: "x.test", VarServerImage: "example.test/server:dev"}, nil)
+	if d[VarBuildPushImage] != "example.test/server:dev" {
 		t.Errorf("push image from an explicit server image = %q", d[VarBuildPushImage])
 	}
-	d = derivedVars(map[string]string{VarVersion: "v0.1.0", VarDomain: "x.test", VarBuildPushImage: "cloud-push:v1"}, nil)
+	d = derivedVars(map[string]string{VarVersion: "v0.1.0", VarDomain: "x.test", VarBuildPushImage: "example.test/push:v1"}, nil)
 	if _, ok := d[VarBuildPushImage]; ok {
 		t.Error("an explicit push image must not be overridden")
 	}

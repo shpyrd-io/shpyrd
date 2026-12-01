@@ -811,8 +811,8 @@ func TestTheServerDeploymentNamesTheBuildPushImage(t *testing.T) {
 	if got := pushImage(t, base); got != "shpyrd-server:dev" {
 		t.Errorf("by default the push image is the server image: %q", got)
 	}
-	with := map[string]string{VarDomain: "example.test", VarHTTPSPort: "8443", VarServerImage: "shpyrd-server:dev", VarBuildPushImage: "cloud-push:v1"}
-	if got := pushImage(t, with); got != "cloud-push:v1" {
+	with := map[string]string{VarDomain: "example.test", VarHTTPSPort: "8443", VarServerImage: "shpyrd-server:dev", VarBuildPushImage: "example.test/push:v1"}
+	if got := pushImage(t, with); got != "example.test/push:v1" {
 		t.Errorf("with SHPYRD_BUILD_PUSH_IMAGE the push image is %q", got)
 	}
 }

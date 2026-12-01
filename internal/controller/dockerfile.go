@@ -24,6 +24,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	shpyrdv1 "github.com/shpyrd-io/shpyrd/api/v1alpha1"
+	"github.com/shpyrd-io/shpyrd/pkg/buildpush"
 	"github.com/shpyrd-io/shpyrd/pkg/buildtrust"
 	"github.com/shpyrd-io/shpyrd/pkg/gitauth"
 )
@@ -72,9 +73,6 @@ type buildResult struct {
 // buildDigest is a sha256 image digest.
 var buildDigest = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 
-// maxReportedRevision bounds the revision a result may carry.
-const maxReportedRevision = 256
-
 // buildPushImageUnset is what a Dockerfile build says when the platform does
 // not know the image of its push step.
 const buildPushImageUnset = "The platform is not set up to save the images of Dockerfile builds: the image that does it is not configured (SHPYRD_BUILD_PUSH_IMAGE). The platform's operator sets it; then deploy again."
@@ -106,9 +104,20 @@ func jobRepository(job *batchv1.Job) string {
 	return ""
 }
 
+// reportingStep is the step whose report ends a build: the push step, or the
+// build container of a Job of the previous shape.
+func reportingStep(job *batchv1.Job) string {
+	for _, c := range job.Spec.Template.Spec.Containers {
+		if c.Name == pushContainer {
+			return pushContainer
+		}
+	}
+	return buildContainer
+}
+
 // acceptedResult reads a step's report and accepts it only when it names the
 // repository the Job was created to push to, by a sha256 digest, with a
-// revision that is plain text.
+// revision that is a plain label.
 func acceptedResult(job *batchv1.Job, report string) (*buildResult, bool) {
 	var res buildResult
 	if err := json.Unmarshal([]byte(strings.TrimSpace(report)), &res); err != nil || res.Image == "" {
@@ -116,13 +125,8 @@ func acceptedResult(job *batchv1.Job, report string) (*buildResult, bool) {
 	}
 	repo := jobRepository(job)
 	digest, ok := strings.CutPrefix(res.Image, repo+"@")
-	if repo == "" || !ok || !buildDigest.MatchString(digest) || len(res.Revision) > maxReportedRevision {
+	if repo == "" || !ok || !buildDigest.MatchString(digest) || !buildpush.ValidRevision(res.Revision) {
 		return nil, false
-	}
-	for _, r := range res.Revision {
-		if r < ' ' || r == 0x7f {
-			return nil, false
-		}
 	}
 	return &res, true
 }
@@ -188,7 +192,7 @@ func (r *AppReconciler) reconcileDockerfileBuild(ctx context.Context, app *shpyr
 		res, msg := r.buildOutcome(ctx, latest)
 		if res == nil {
 			st.Ready, st.Message = "False", firstNonEmpty(msg, "build finished without reporting an image")
-			if err := r.annotateJob(ctx, latest, map[string]string{shpyrdv1.AnnotationBuildFailure: st.Message}); err != nil {
+			if err := r.annotateJob(ctx, latest, map[string]string{shpyrdv1.AnnotationBuildFailure: st.Message, shpyrdv1.AnnotationBuildFailedStep: reportingStep(latest)}); err != nil {
 				return st, err
 			}
 			st.LatestImage = lastImage(builds[:len(builds)-1])
@@ -307,7 +311,7 @@ func (r *AppReconciler) reconcileSupersededBuilds(ctx context.Context, app *shpy
 			}
 		case job.Status.Succeeded > 0:
 			res, msg := r.buildOutcome(ctx, job)
-			ann := map[string]string{shpyrdv1.AnnotationBuildFailure: firstNonEmpty(msg, "build finished without reporting an image")}
+			ann := map[string]string{shpyrdv1.AnnotationBuildFailure: firstNonEmpty(msg, "build finished without reporting an image"), shpyrdv1.AnnotationBuildFailedStep: reportingStep(job)}
 			if res != nil {
 				ann = map[string]string{shpyrdv1.AnnotationBuildImage: res.Image, shpyrdv1.AnnotationBuildRevision: res.Revision}
 			}

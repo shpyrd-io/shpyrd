@@ -8,9 +8,11 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/opencontainers/go-digest"
@@ -104,7 +106,7 @@ func Push(ctx context.Context, o Options) (string, error) {
 		c := registry.FromDockerConfig(host, data)
 		cred = auth.Credential{Username: c.Username, Password: c.Password}
 	}
-	transport, err := newTransport(host, name, o.TrustBundle)
+	transport, err := newTransport(host, name, o.TrustBundle, o.Insecure)
 	if err != nil {
 		return "", fail(KindConfig, err)
 	}
@@ -208,9 +210,10 @@ func (v *verifyReader) Read(p []byte) (int, error) {
 func (v *verifyReader) Close() error { return v.f.Close() }
 
 // newTransport builds the HTTP transport for one destination. It trusts the
-// system's authorities plus those in bundle, and refuses any request to
-// another host or to a repository other than name.
-func newTransport(host, name, bundle string) (http.RoundTripper, error) {
+// system's authorities plus those in bundle. It refuses any request to
+// another host or to a repository other than name, except the token request
+// to the service the destination registry names in its own challenge.
+func newTransport(host, name, bundle string, insecure bool) (http.RoundTripper, error) {
 	base := http.DefaultTransport.(*http.Transport).Clone()
 	base.ResponseHeaderTimeout = 2 * time.Minute
 	if bundle != "" {
@@ -227,24 +230,135 @@ func newTransport(host, name, bundle string) (http.RoundTripper, error) {
 		}
 		base.TLSClientConfig = &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}
 	}
-	return guard{base: base, host: host, prefix: "/v2/" + name + "/"}, nil
+	return guard{base: base, host: host, name: name, prefix: "/v2/" + name + "/", insecure: insecure, realms: &realmSet{}}, nil
+}
+
+// realmSet holds the token service addresses the destination registry named
+// in its own authentication challenges.
+type realmSet struct {
+	mu sync.Mutex
+	m  map[string]bool
+}
+
+func (s *realmSet) add(realm string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.m == nil {
+		s.m = map[string]bool{}
+	}
+	s.m[realm] = true
+}
+
+func (s *realmSet) has(realm string) bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.m[realm]
 }
 
 // guard lets a request through only if it is for the destination host and,
-// under /v2/, for the destination repository.
+// under /v2/, for the destination repository; or if it is a token request
+// to the service the destination registry itself named, for the scope of
+// the destination repository.
 type guard struct {
 	base         http.RoundTripper
 	host, prefix string
+	name         string
+	insecure     bool
+	realms       *realmSet
 }
 
 func (g guard) RoundTrip(r *http.Request) (*http.Response, error) {
+	if !strings.EqualFold(r.URL.Host, g.host) {
+		if !g.tokenRequestAllowed(r) {
+			return nil, errors.New("request outside the destination repository refused")
+		}
+		return g.base.RoundTrip(r)
+	}
 	p := r.URL.Path
 	okPath := !strings.HasPrefix(p, "/v2/") || p == "/v2/" || strings.HasPrefix(p, g.prefix)
 	if strings.Contains(p, "/../") || strings.HasSuffix(p, "/..") {
 		okPath = false
 	}
-	if !strings.EqualFold(r.URL.Host, g.host) || !okPath {
+	if !okPath {
 		return nil, errors.New("request outside the destination repository refused")
 	}
-	return g.base.RoundTrip(r)
+	resp, err := g.base.RoundTrip(r)
+	if err == nil && resp.StatusCode == http.StatusUnauthorized && g.realms != nil {
+		for _, h := range resp.Header.Values("WWW-Authenticate") {
+			if realm, ok := bearerRealm(h); ok {
+				g.realms.add(realm)
+			}
+		}
+	}
+	return resp, err
+}
+
+// tokenRequestAllowed says r is a read of a token from the service the
+// destination named, over TLS unless the push is insecure, asking for no
+// scope but the destination repository's.
+func (g guard) tokenRequestAllowed(r *http.Request) bool {
+	if r.Method != http.MethodGet || r.URL.User != nil {
+		return false
+	}
+	if r.URL.Scheme != "https" && !(g.insecure && r.URL.Scheme == "http") {
+		return false
+	}
+	u := *r.URL
+	u.RawQuery, u.Fragment = "", ""
+	if !g.realms.has(u.String()) {
+		return false
+	}
+	for k, vs := range r.URL.Query() {
+		switch k {
+		case "service", "account":
+		case "scope":
+			for _, v := range vs {
+				if !g.scopeAllowed(v) {
+					return false
+				}
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// scopeAllowed says scope is pull and push on the destination repository.
+func (g guard) scopeAllowed(scope string) bool {
+	rest, ok := strings.CutPrefix(scope, "repository:"+g.name+":")
+	if !ok {
+		return false
+	}
+	for _, a := range strings.Split(rest, ",") {
+		if a != "pull" && a != "push" {
+			return false
+		}
+	}
+	return true
+}
+
+// bearerRealm reads the realm of a Bearer challenge, as an absolute URL
+// without a query.
+func bearerRealm(header string) (string, bool) {
+	scheme, params, ok := strings.Cut(strings.TrimSpace(header), " ")
+	if !ok || !strings.EqualFold(scheme, "Bearer") {
+		return "", false
+	}
+	for _, kv := range strings.Split(params, ",") {
+		k, v, ok := strings.Cut(strings.TrimSpace(kv), "=")
+		if !ok || !strings.EqualFold(k, "realm") {
+			continue
+		}
+		u, err := url.Parse(strings.Trim(v, `"`))
+		if err != nil || u.Host == "" || u.User != nil {
+			return "", false
+		}
+		u.RawQuery, u.Fragment = "", ""
+		return u.String(), true
+	}
+	return "", false
 }

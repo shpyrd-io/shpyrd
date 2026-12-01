@@ -588,33 +588,45 @@ func TestMainUsage(t *testing.T) {
 	}
 }
 
-func TestMainRejectsAMalformedRevision(t *testing.T) {
-	l := newLayout(t)
-	rev := filepath.Join(t.TempDir(), "revision")
-	os.WriteFile(rev, []byte(`a","image":"x`), 0o644)
-	err := Main([]string{"--layout", l.dir, "--repository", "r.example/a", "--tag", "v", "--revision-file", rev, "--termination-log", filepath.Join(t.TempDir(), "log")}, io.Discard, io.Discard)
-	if err == nil {
-		t.Fatal("malformed revision accepted")
-	}
-}
-
-func TestMainReportsAnArchiveLabelOrNoRevision(t *testing.T) {
-	for _, revision := range []string{"restored archive", ""} {
-		f := newFakeRegistry()
-		host := plainRegistry(t, f)
-		l := newLayout(t)
-		dir := t.TempDir()
-		rev, log := filepath.Join(dir, "revision"), filepath.Join(dir, "termination-log")
-		os.WriteFile(rev, []byte(revision), 0o644)
-		err := Main([]string{"--layout", l.dir, "--repository", host + "/app", "--tag", "v1", "--insecure", "--revision-file", rev, "--termination-log", log}, io.Discard, io.Discard)
-		if err != nil {
-			t.Fatalf("revision %q: %v", revision, err)
-		}
-		b, _ := os.ReadFile(log)
-		var rep Report
-		if err := json.Unmarshal(b, &rep); err != nil || rep.Revision != revision {
-			t.Errorf("revision %q: report %s (%v)", revision, b, err)
-		}
+// A revision label never fails a push: a plain label is reported as it is,
+// encoded as JSON, and one that is not (too long, control characters,
+// invalid UTF-8) is reported as none.
+func TestMainReportsTheRevisionLabelOrNone(t *testing.T) {
+	for _, tc := range []struct{ name, file, want string }{
+		{"a commit", "0123abc", "0123abc"},
+		{"an archive label", "restored archive", "restored archive"},
+		{"a plus sign", "v1.2+hotfix", "v1.2+hotfix"},
+		{"a colon and a space", "fix: thing", "fix: thing"},
+		{"a non-ASCII word", "versão açaí 日本", "versão açaí 日本"},
+		{"quotes and markup", `a","image":"x <b>&`, `a","image":"x <b>&`},
+		{"empty", "", ""},
+		{"a trailing newline", "v2\n", "v2"},
+		{"too long", strings.Repeat("a", 257), ""},
+		{"the longest", strings.Repeat("a", 256), strings.Repeat("a", 256)},
+		{"a control character", "a\x00b", ""},
+		{"a line break inside", "a\nb", ""},
+		{"invalid UTF-8", "a\xffb", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeRegistry()
+			host := plainRegistry(t, f)
+			l := newLayout(t)
+			dir := t.TempDir()
+			rev, log := filepath.Join(dir, "revision"), filepath.Join(dir, "termination-log")
+			os.WriteFile(rev, []byte(tc.file), 0o644)
+			err := Main([]string{"--layout", l.dir, "--repository", host + "/app", "--tag", "v1", "--insecure", "--revision-file", rev, "--termination-log", log}, io.Discard, io.Discard)
+			if err != nil {
+				t.Fatal(err)
+			}
+			b, _ := os.ReadFile(log)
+			var rep Report
+			if err := json.Unmarshal(b, &rep); err != nil || rep.Revision != tc.want || !strings.HasPrefix(rep.Image, host+"/app@sha256:") {
+				t.Errorf("report %s (%v), want revision %q", b, err, tc.want)
+			}
+			if !ValidRevision(rep.Revision) {
+				t.Errorf("the report carries a revision the controller refuses: %q", rep.Revision)
+			}
+		})
 	}
 }
 
@@ -637,5 +649,127 @@ func TestPushUploadsAnImageIndexWithItsManifests(t *testing.T) {
 	}
 	if _, ok := f.manifests["app:"+child.Digest.String()]; !ok {
 		t.Fatal("the index's manifest was not uploaded")
+	}
+}
+
+// The registry may name a token service in its challenge, on another host:
+// the push asks it for a token, for the destination repository's scope
+// only, and sends every other request to the destination.
+func TestPushGetsATokenFromTheServiceTheRegistryNames(t *testing.T) {
+	var tokenMu sync.Mutex
+	var tokenRequests []string
+	tokens := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tokenMu.Lock()
+		tokenRequests = append(tokenRequests, r.Method+" "+r.URL.RequestURI())
+		tokenMu.Unlock()
+		w.Write([]byte(`{"token":"granted"}`))
+	}))
+	defer tokens.Close()
+
+	f := newFakeRegistry()
+	var registryPaths []string
+	var mu sync.Mutex
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		registryPaths = append(registryPaths, r.Method+" "+r.URL.RequestURI())
+		mu.Unlock()
+		if r.Header.Get("Authorization") != "Bearer granted" {
+			w.Header().Set("WWW-Authenticate", `Bearer realm="`+tokens.URL+`/token",service="registry.test"`)
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		f.ServeHTTP(w, r)
+	}))
+	defer srv.Close()
+	host := strings.TrimPrefix(srv.URL, "http://")
+	l := newLayout(t)
+	if _, err := Push(context.Background(), Options{Layout: l.dir, Repository: host + "/team/app", Tag: "v1", Insecure: true}); err != nil {
+		t.Fatal(err)
+	}
+	if len(tokenRequests) == 0 {
+		t.Fatal("no token requested")
+	}
+	for _, q := range tokenRequests {
+		if !strings.HasPrefix(q, "GET /token?") || !strings.Contains(q, "scope=repository%3Ateam%2Fapp%3Apull%2Cpush") && !strings.Contains(q, "scope=repository%3Ateam%2Fapp%3Apush%2Cpull") && !strings.Contains(q, "scope=repository%3Ateam%2Fapp%3Apull") {
+			t.Errorf("token request: %s", q)
+		}
+	}
+	for _, p := range registryPaths {
+		_, uri, _ := strings.Cut(p, " ")
+		if uri != "/v2/" && !strings.HasPrefix(uri, "/v2/team/app/") {
+			t.Errorf("request outside the destination repository: %s", p)
+		}
+	}
+}
+
+// A token service the registry did not name, a scope for another
+// repository, a service over plain HTTP without --insecure, and anything but
+// a read of a token are refused.
+func TestGuardAllowsOnlyTheNamedTokenService(t *testing.T) {
+	newGuard := func(insecure bool) guard {
+		g := guard{base: roundTripperFunc(func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: 200, Body: http.NoBody, Header: http.Header{}}, nil
+		}), host: "registry.example", name: "team/app", prefix: "/v2/team/app/", insecure: insecure, realms: &realmSet{}}
+		g.realms.add("https://auth.example/token")
+		g.realms.add("http://auth.example/plain")
+		return g
+	}
+	for _, tc := range []struct {
+		name, method, url string
+		insecure, ok      bool
+	}{
+		{"the named service", "GET", "https://auth.example/token?service=r&scope=repository:team/app:pull,push", false, true},
+		{"the named service, read only", "GET", "https://auth.example/token?service=r&scope=repository:team/app:pull", false, true},
+		{"no scope", "GET", "https://auth.example/token?service=r", false, true},
+		{"another repository's scope", "GET", "https://auth.example/token?scope=repository:team/other:pull", false, false},
+		{"a longer repository's scope", "GET", "https://auth.example/token?scope=repository:team/app2:pull", false, false},
+		{"a second scope", "GET", "https://auth.example/token?scope=repository:team/app:pull&scope=repository:x/y:pull", false, false},
+		{"another action", "GET", "https://auth.example/token?scope=repository:team/app:delete", false, false},
+		{"another parameter", "GET", "https://auth.example/token?next=https://elsewhere.example", false, false},
+		{"a service that was not named", "GET", "https://elsewhere.example/token?service=r", false, false},
+		{"another path on the named host", "GET", "https://auth.example/other", false, false},
+		{"a post", "POST", "https://auth.example/token", false, false},
+		{"plain HTTP without --insecure", "GET", "http://auth.example/plain", false, false},
+		{"plain HTTP with --insecure", "GET", "http://auth.example/plain", true, true},
+		{"an address with a credential", "GET", "https://u:p@auth.example/token", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req, _ := http.NewRequest(tc.method, tc.url, nil)
+			_, err := newGuard(tc.insecure).RoundTrip(req)
+			if (err == nil) != tc.ok {
+				t.Errorf("err = %v, want allowed = %v", err, tc.ok)
+			}
+		})
+	}
+	// A challenge is believed only from the destination host.
+	g := newGuard(false)
+	g.realms = &realmSet{}
+	g.base = roundTripperFunc(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 401, Body: http.NoBody, Header: http.Header{"Www-Authenticate": {`Bearer realm="https://auth.example/token"`}}}, nil
+	})
+	req, _ := http.NewRequest("GET", "https://registry.example/v2/", nil)
+	if _, err := g.RoundTrip(req); err != nil {
+		t.Fatal(err)
+	}
+	req, _ = http.NewRequest("GET", "https://auth.example/token?service=r", nil)
+	if _, err := g.RoundTrip(req); err != nil {
+		t.Errorf("the realm the registry named: %v", err)
+	}
+}
+
+type roundTripperFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripperFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestAnIndexWithNoImageIsRefused(t *testing.T) {
+	l := newLayout(t)
+	ix := ocispec.Index{MediaType: ocispec.MediaTypeImageIndex}
+	ix.SchemaVersion = 2
+	b, _ := json.Marshal(ix)
+	root := l.blob(t, ocispec.MediaTypeImageIndex, b)
+	l.writeIndex(t, root)
+	_, err := Push(context.Background(), Options{Layout: l.dir, Repository: "registry.example/app", Tag: "v1"})
+	if err == nil || !strings.HasPrefix(err.Error(), "build output: ") {
+		t.Fatalf("err = %v", err)
 	}
 }
