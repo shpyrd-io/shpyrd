@@ -612,3 +612,128 @@ func TestEdgeReaderIsReadOnly(t *testing.T) {
 		t.Errorf("denied page for a reader: %d %s", rec.Code, rec.Body.String()[:min(200, len(rec.Body.String()))])
 	}
 }
+
+// edgeGet sends a GET to the handler with the given host and optional
+// session cookie.
+func edgeGet(s *Server, host, uri, session string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest("GET", uri, nil)
+	req.Host = host
+	if session != "" {
+		req.AddCookie(&http.Cookie{Name: sessionCookie, Value: session})
+	}
+	rec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, req)
+	return rec
+}
+
+// The app parameter of start names the host the code is sent to, so it must
+// be a hostname with an optional port, in any case.
+func TestEdgeStartAppHostCase(t *testing.T) {
+	expenses := &shpyrdv1.App{ObjectMeta: metav1.ObjectMeta{Name: "expenses", Namespace: "app-expenses"}, Spec: shpyrdv1.AppSpec{Access: shpyrdv1.AccessAuthenticated}}
+	s, _ := newTestServer(t, nil, []client.Object{expenses})
+	s.opts.Public.DashboardURL = "https://shpyrd.example.test"
+	sid, _ := signIn(t, s, ext.Identity{Subject: "u1", Email: "maria@acme.test", Provider: "local"})
+
+	for _, app := range []string{"expenses.example.test", "EXPENSES.Example.Test"} {
+		rec := edgeGet(s, "shpyrd.example.test", "/.shpyrd/start?"+url.Values{"app": {app}, "rd": {"/reports?q=1"}}.Encode(), sid)
+		cb, err := url.Parse(rec.Header().Get("Location"))
+		if err != nil || rec.Code != http.StatusFound || cb.Scheme != "https" || cb.Host != "expenses.example.test" || cb.User != nil || cb.Path != "/.shpyrd/callback" || cb.Query().Get("code") == "" || cb.Query().Get("rd") != "/reports?q=1" {
+			t.Fatalf("start app=%q = %d %s", app, rec.Code, rec.Header().Get("Location"))
+		}
+		rec = edgeGet(s, cb.Host, cb.RequestURI(), "")
+		if rec.Code != http.StatusFound || rec.Header().Get("Location") != "/reports?q=1" || len(rec.Result().Cookies()) == 0 {
+			t.Fatalf("callback app=%q = %d %s cookies=%d", app, rec.Code, rec.Header().Get("Location"), len(rec.Result().Cookies()))
+		}
+	}
+}
+
+// Anything that is not a hostname with an optional port is refused, with or
+// without a session, and nothing is redirected.
+func TestEdgeStartRefusesOtherAppValues(t *testing.T) {
+	expenses := &shpyrdv1.App{ObjectMeta: metav1.ObjectMeta{Name: "expenses", Namespace: "app-expenses"}, Spec: shpyrdv1.AppSpec{Access: shpyrdv1.AccessAuthenticated}}
+	s, _ := newTestServer(t, nil, []client.Object{expenses})
+	s.opts.Public.DashboardURL = "https://shpyrd.example.test"
+	sid, _ := signIn(t, s, ext.Identity{Subject: "u1", Email: "maria@acme.test", Provider: "local"})
+
+	host := "expenses.example.test"
+	for _, app := range []string{
+		host + ":80@other.test",
+		host + ":@other.test",
+		"user@" + host,
+		host + ":443/path",
+		host + "/path",
+		host + ":443?x=1",
+		host + ":443#x",
+		host + ":abc",
+		host + ":80:80",
+		host + `\other.test`,
+		host + ":",
+		host + ":99999",
+		host + ":+80",
+		"https://" + host,
+		"[::1]:443",
+		" " + host,
+		host + " ",
+		"",
+	} {
+		for _, session := range []string{"", sid} {
+			rec := edgeGet(s, "shpyrd.example.test", "/.shpyrd/start?"+url.Values{"app": {app}, "rd": {"/"}}.Encode(), session)
+			if rec.Code != http.StatusBadRequest || rec.Header().Get("Location") != "" || !strings.Contains(rec.Body.String(), "Unknown app") || strings.Contains(rec.Body.String(), "code=") {
+				t.Errorf("app=%q session=%v = %d location=%q", app, session != "", rec.Code, rec.Header().Get("Location"))
+			}
+		}
+	}
+}
+
+// With a platform port that is not the default, the whole sign-in works on
+// the app's host with that port.
+func TestEdgeSigninKeepsThePlatformsPort(t *testing.T) {
+	expenses := &shpyrdv1.App{ObjectMeta: metav1.ObjectMeta{Name: "expenses", Namespace: "app-expenses"}, Spec: shpyrdv1.AppSpec{Access: shpyrdv1.AccessAuthenticated}}
+	s, _ := newTestServer(t, nil, []client.Object{expenses})
+	s.opts.Public.DashboardURL = "https://shpyrd.example.test:8443"
+	s.opts.Public.HTTPSPort = "8443"
+	sid, _ := signIn(t, s, ext.Identity{Subject: "u1", Email: "maria@acme.test", Provider: "local"})
+
+	rec := edgeGet(s, "expenses.example.test:8443", "/.shpyrd/signin?rd=/reports", "")
+	start, err := url.Parse(rec.Header().Get("Location"))
+	if err != nil || rec.Code != http.StatusFound || start.Path != "/.shpyrd/start" || start.Query().Get("app") != "expenses.example.test:8443" {
+		t.Fatalf("signin = %d %s", rec.Code, rec.Header().Get("Location"))
+	}
+	rec = edgeGet(s, start.Host, start.RequestURI(), sid)
+	cb, err := url.Parse(rec.Header().Get("Location"))
+	if err != nil || rec.Code != http.StatusFound || cb.Scheme != "https" || cb.User != nil || cb.Host != "expenses.example.test:8443" || cb.Path != "/.shpyrd/callback" {
+		t.Fatalf("start = %d %s", rec.Code, rec.Header().Get("Location"))
+	}
+	rec = edgeGet(s, cb.Host, cb.RequestURI(), "")
+	if rec.Code != http.StatusFound || rec.Header().Get("Location") != "/reports" || len(rec.Result().Cookies()) == 0 {
+		t.Fatalf("callback = %d %s cookies=%d", rec.Code, rec.Header().Get("Location"), len(rec.Result().Cookies()))
+	}
+}
+
+// Without a session, start goes to the login page and comes back with the
+// same app and rd; an unknown app is refused.
+func TestEdgeStartAnonymousRoundTrip(t *testing.T) {
+	expenses := &shpyrdv1.App{ObjectMeta: metav1.ObjectMeta{Name: "expenses", Namespace: "app-expenses"}, Spec: shpyrdv1.AppSpec{Access: shpyrdv1.AccessAuthenticated}}
+	s, _ := newTestServer(t, nil, []client.Object{expenses})
+	s.opts.Public.DashboardURL = "https://shpyrd.example.test"
+	sid, _ := signIn(t, s, ext.Identity{Subject: "u1", Email: "maria@acme.test", Provider: "local"})
+
+	rec := edgeGet(s, "shpyrd.example.test", "/.shpyrd/start?app=expenses.example.test&rd=/reports%3Fq%3D1", "")
+	loc, err := url.Parse(rec.Header().Get("Location"))
+	if err != nil || rec.Code != http.StatusFound || loc.Path != "/" {
+		t.Fatalf("anonymous = %d %s", rec.Code, rec.Header().Get("Location"))
+	}
+	next, err := url.Parse(loc.Query().Get("next"))
+	if err != nil || next.Path != "/.shpyrd/start" || next.Query().Get("app") != "expenses.example.test" || next.Query().Get("rd") != "/reports?q=1" {
+		t.Fatalf("next = %q", loc.Query().Get("next"))
+	}
+	rec = edgeGet(s, "shpyrd.example.test", loc.Query().Get("next"), sid)
+	cb, _ := url.Parse(rec.Header().Get("Location"))
+	if rec.Code != http.StatusFound || cb.Host != "expenses.example.test" || cb.Path != "/.shpyrd/callback" || cb.Query().Get("rd") != "/reports?q=1" {
+		t.Fatalf("after login = %d %s", rec.Code, rec.Header().Get("Location"))
+	}
+	rec = edgeGet(s, "shpyrd.example.test", "/.shpyrd/start?app=nope.example.test&rd=/", sid)
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "Unknown app") {
+		t.Errorf("unknown app = %d", rec.Code)
+	}
+}

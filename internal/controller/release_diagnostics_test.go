@@ -28,7 +28,7 @@ import (
 func releaseFixture(t *testing.T) (*AppReconciler, *shpyrdv1.App, *batchv1.Job, *corev1.Pod) {
 	t.Helper()
 	app := &shpyrdv1.App{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "app-web", Generation: 1},
-		Spec: shpyrdv1.AppSpec{Image: "registry.test/app@sha256:abc", Processes: map[string]shpyrdv1.Process{
+		Spec: shpyrdv1.AppSpec{Image: "registry.test/apps/default/web@sha256:abc", Processes: map[string]shpyrdv1.Process{
 			"web":     {Resources: corev1.ResourceRequirements{Limits: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("128Mi")}}},
 			"release": {Command: []string{"migrate"}},
 		}},

@@ -238,7 +238,7 @@ func TestReconcileSourceBuild(t *testing.T) {
 	}
 
 	// kpack finishes a build.
-	_ = unstructured.SetNestedField(img.Object, "10.96.0.50:5000/apps/src@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "status", "latestImage")
+	_ = unstructured.SetNestedField(img.Object, "10.96.0.50:5000/apps/default/src@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "status", "latestImage")
 	_ = unstructured.SetNestedField(img.Object, "src-build-1", "status", "latestBuildRef")
 	_ = unstructured.SetNestedField(img.Object, int64(img.GetGeneration()), "status", "observedGeneration")
 	_ = unstructured.SetNestedSlice(img.Object, []interface{}{map[string]interface{}{"type": "Ready", "status": "True"}}, "status", "conditions")
@@ -372,8 +372,8 @@ func hasEnv(env []corev1.EnvVar, name, value string) bool {
 }
 
 func TestReconcileRollbackNote(t *testing.T) {
-	imgA := "10.96.0.50:5000/apps/rb@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-	imgB := "10.96.0.50:5000/apps/rb@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	imgA := "10.96.0.50:5000/apps/default/rb@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	imgB := "10.96.0.50:5000/apps/default/rb@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 	app := &shpyrdv1.App{
 		ObjectMeta: metav1.ObjectMeta{
 			Name: "rb", Namespace: "app-rb", Generation: 3,
@@ -416,7 +416,7 @@ func TestReconcileRollbackNote(t *testing.T) {
 }
 
 func TestRollbackRestoresConfigAndDefaultResources(t *testing.T) {
-	img := "10.96.0.50:5000/apps/cfg@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+	img := "10.96.0.50:5000/apps/default/cfg@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
 	app := &shpyrdv1.App{
 		ObjectMeta: metav1.ObjectMeta{Name: "cfg", Namespace: "app-cfg", Generation: 1},
 		Spec:       shpyrdv1.AppSpec{Image: img},
@@ -810,8 +810,8 @@ func TestInternalNameIngress(t *testing.T) {
 // way it was asked for: the image is pinned and the App still names the
 // newer version it was set to deploy.
 func TestRollbackReleaseCarriesTheCatalogVersionOfTheReleaseItReturnsTo(t *testing.T) {
-	imgA := "10.96.0.50:5000/apps/rb@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-	imgB := "10.96.0.50:5000/apps/rb@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	imgA := "10.96.0.50:5000/apps/default/rb@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	imgB := "10.96.0.50:5000/apps/default/rb@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 	commitB := "89abcdef0123456789abcdef0123456789abcdef"
 	verA := &shpyrdv1.CatalogVersion{Entry: "fluxyr", Digest: "sha256:a", Commit: "0123456789abcdef0123456789abcdef01234567", Revision: "v1"}
 	verB := &shpyrdv1.CatalogVersion{Entry: "fluxyr", Digest: "sha256:b", Commit: commitB, Revision: "v2"}
@@ -849,15 +849,15 @@ func TestRollbackReleaseCarriesTheCatalogVersionOfTheReleaseItReturnsTo(t *testi
 // The release a rollback asked for records what it returned to, in a field
 // the release note cannot fill; a deploy with the same note records none.
 func TestRollbackReleaseRecordsWhatItReturnedTo(t *testing.T) {
-	imgA := "10.96.0.50:5000/apps/rb@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-	imgB := "10.96.0.50:5000/apps/rb@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	imgA := "10.96.0.50:5000/apps/default/rb@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	imgB := "10.96.0.50:5000/apps/default/rb@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 	history := []shpyrdv1.Release{
 		{Number: 1, Image: imgA, Description: "Initial deploy", Source: "aaaa11112222"},
 		{Number: 2, Image: imgB, Description: "Deploy", Source: "bbbb33334444"},
 	}
 	app := func(name string, annotations map[string]string) *shpyrdv1.App {
 		return &shpyrdv1.App{
-			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "app-" + name, Generation: 3, Annotations: annotations},
+			ObjectMeta: metav1.ObjectMeta{Name: "rb", Namespace: "app-" + name, Generation: 3, Annotations: annotations},
 			Spec: shpyrdv1.AppSpec{
 				Source: &shpyrdv1.Source{Git: &shpyrdv1.GitSource{URL: "https://example.test/r", Revision: "main"}},
 				Image:  imgA,
@@ -885,8 +885,8 @@ func TestRollbackReleaseRecordsWhatItReturnedTo(t *testing.T) {
 // CLI writing the App) leave the same note and annotation, so this is the
 // state either leaves; the release of a deploy carries neither rollbackTo.
 func TestRollbackReleaseCarriesItsVersionAndWhatItReturnedTo(t *testing.T) {
-	imgA := "10.96.0.50:5000/apps/rb@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-	imgB := "10.96.0.50:5000/apps/rb@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	imgA := "10.96.0.50:5000/apps/default/rc@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	imgB := "10.96.0.50:5000/apps/default/rc@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 	verA := &shpyrdv1.CatalogVersion{Entry: "fluxyr", Digest: "sha256:a", Commit: "0123456789abcdef0123456789abcdef01234567", Revision: "v1"}
 	verB := &shpyrdv1.CatalogVersion{Entry: "fluxyr", Digest: "sha256:b", Commit: "89abcdef0123456789abcdef0123456789abcdef", Revision: "v2"}
 	app := &shpyrdv1.App{
@@ -923,9 +923,9 @@ func TestRollbackReleaseCarriesItsVersionAndWhatItReturnedTo(t *testing.T) {
 // An image deployed while a rollback request is still pending is no
 // rollback: the release recorded for it says nothing of the rollback.
 func TestAnImageDeployedWhileARollbackIsPendingRecordsNoRollback(t *testing.T) {
-	imgA := "10.96.0.50:5000/apps/rb@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-	imgB := "10.96.0.50:5000/apps/rb@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-	imgC := "10.96.0.50:5000/apps/rb@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+	imgA := "10.96.0.50:5000/apps/default/rp@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	imgB := "10.96.0.50:5000/apps/default/rp@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	imgC := "10.96.0.50:5000/apps/default/rp@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
 	app := &shpyrdv1.App{
 		ObjectMeta: metav1.ObjectMeta{Name: "rp", Namespace: "app-rp", Generation: 3, Annotations: map[string]string{
 			shpyrdv1.AnnotationRollbackTo: "1",
@@ -950,8 +950,8 @@ func TestAnImageDeployedWhileARollbackIsPendingRecordsNoRollback(t *testing.T) {
 // they check, so the mark they read is the one the controller writes.
 
 const (
-	holdImgA = "10.96.0.50:5000/apps/hold@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-	holdImgB = "10.96.0.50:5000/apps/hold@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	holdImgA = "10.96.0.50:5000/apps/default/hold@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	holdImgB = "10.96.0.50:5000/apps/default/hold@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 )
 
 type holdProject struct {
@@ -1096,7 +1096,7 @@ func TestOnlyARollbackLeavesAHold(t *testing.T) {
 		p := newHoldProject(t, holdImgA)
 		p.deploy(holdImgB, "")
 		got := p.edit(func(a *shpyrdv1.App) {
-			a.Spec.Image = "10.96.0.50:5000/apps/hold@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+			a.Spec.Image = "10.96.0.50:5000/apps/default/hold@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
 			a.Annotations = map[string]string{shpyrdv1.AnnotationRollbackTo: "1"}
 		})
 		wantHold(t, got, nil)

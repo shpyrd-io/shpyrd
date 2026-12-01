@@ -389,12 +389,20 @@ func (r *AppReconciler) reconcileApp(ctx context.Context, app *shpyrdv1.App, git
 	// 0. A requested rollback restores that release's config vars first, so
 	// the release recorded below carries both the build and the config.
 	var secret *corev1.Secret
+	so := scopeOutcome{}
+	so.scope, so.err = r.imageScope(ctx, app)
+	rollbackRefused := ""
 	if n, err := strconv.Atoi(app.Annotations[shpyrdv1.AnnotationRollbackTo]); err == nil && n > 0 {
-		restored, err := r.restoreRelease(ctx, app, n)
-		if err != nil {
-			return outcome{}, err
+		if rel := app.ReleaseByNumber(n); rel != nil && r.onRegistry(rel.Image) && so.err != nil {
+			return outcome{}, so.err
 		}
-		secret = restored
+		if rollbackRefused = rollbackRefusal(app, so, n); rollbackRefused == "" {
+			restored, err := r.restoreRelease(ctx, app, n)
+			if err != nil {
+				return outcome{}, err
+			}
+			secret = restored
+		}
 	}
 
 	// 1. Configuration fingerprint.
@@ -467,6 +475,18 @@ func (r *AppReconciler) reconcileApp(ctx context.Context, app *shpyrdv1.App, git
 	// 2. Image: pinned, or built from the source (kpack Image for
 	// buildpacks, BuildKit Job for Dockerfiles).
 	image := app.Spec.Image
+	if msg, err := r.imageRefusal(app, so, image); err != nil {
+		return outcome{}, err
+	} else if msg != "" {
+		return r.refuseImage(app, msg), nil
+	}
+	if app.HasSource() {
+		if msg, err := r.buildRefusal(app, so); err != nil {
+			return outcome{}, err
+		} else if msg != "" {
+			return r.refuseImage(app, msg), nil
+		}
+	}
 	var build buildState
 	var kpackBuild *unstructured.Unstructured
 	if app.HasSource() {
@@ -589,6 +609,14 @@ func (r *AppReconciler) reconcileApp(ctx context.Context, app *shpyrdv1.App, git
 		}
 	}
 
+	if image != app.Spec.Image {
+		if msg, err := r.imageRefusal(app, so, image); err != nil {
+			return outcome{}, err
+		} else if msg != "" {
+			return r.refuseImage(app, msg), nil
+		}
+	}
+
 	// 3. Nothing to run yet.
 	if image == "" {
 		if !app.HasSource() {
@@ -686,7 +714,7 @@ func (r *AppReconciler) reconcileApp(ctx context.Context, app *shpyrdv1.App, git
 	}
 
 	// 4. Workloads.
-	procStatus, scalingRetry, err := r.reconcileWorkloads(ctx, app, image, hash, revision)
+	procStatus, scalingRetry, err := r.reconcileWorkloads(ctx, app, so, image, hash, revision)
 	if err != nil {
 		return outcome{}, err
 	}
@@ -737,7 +765,10 @@ func (r *AppReconciler) reconcileApp(ctx context.Context, app *shpyrdv1.App, git
 	if n := rollbackReturnedTo(app, image); n > 0 {
 		app.Status.RollbackHold = &shpyrdv1.RollbackHold{Image: image, Release: n}
 	}
-	r.pruneImages(ctx, app)
+	if so.err == nil {
+		r.dropForeignStale(app, so)
+		r.pruneImages(ctx, app)
+	}
 	// The note and rollback request are one-shot: consume them whether or
 	// not they produced a release, so they cannot label an unrelated later
 	// change. While a build for the noted change is still running they must
@@ -798,6 +829,9 @@ func (r *AppReconciler) reconcileApp(ctx context.Context, app *shpyrdv1.App, git
 	}
 	if scalingRetry > 0 && (out.result.RequeueAfter == 0 || scalingRetry < out.result.RequeueAfter) {
 		out.result.RequeueAfter = scalingRetry
+	}
+	if rollbackRefused != "" || app.Annotations[shpyrdv1.AnnotationRollbackTo] != "" {
+		noteRollback(app, rollbackRefused)
 	}
 	if r.Config.suspended(app) {
 		app.Status.Message = "workspace suspended: the app is stopped and not served until it is activated; " + app.Status.Message
@@ -1077,10 +1111,10 @@ func (r *AppReconciler) newestKpackBuild(ctx context.Context, img *unstructured.
 // image or another size than the spec asks now: what a fallback puts back
 // (#127). The current rollout's own record, and any record of the same
 // target, are skipped.
-func previousRelease(app *shpyrdv1.App, process, image, size string) *shpyrdv1.Release {
+func previousRelease(app *shpyrdv1.App, so scopeOutcome, process, image, size string) *shpyrdv1.Release {
 	for i := len(app.Status.Releases) - 1; i >= 0; i-- {
 		rel := &app.Status.Releases[i]
-		if rel.Image == "" {
+		if rel.Image == "" || !ownsRelease(so, rel) {
 			continue
 		}
 		if rel.Image == image && (rel.Sizes[process] == size || rel.Sizes[process] == "") {
@@ -1112,7 +1146,7 @@ func fallbackNote(release int) string {
 // Ingress match the spec and reports each process's state. retry, when not
 // zero, asks for another look that soon (a legacy KEDA object on its way
 // out).
-func (r *AppReconciler) reconcileWorkloads(ctx context.Context, app *shpyrdv1.App, image, hash, revision string) (status map[string]shpyrdv1.ProcessStatus, retry time.Duration, err error) {
+func (r *AppReconciler) reconcileWorkloads(ctx context.Context, app *shpyrdv1.App, so scopeOutcome, image, hash, revision string) (status map[string]shpyrdv1.ProcessStatus, retry time.Duration, err error) {
 	status = map[string]shpyrdv1.ProcessStatus{}
 	wanted := map[string]bool{}
 
@@ -1149,7 +1183,7 @@ func (r *AppReconciler) reconcileWorkloads(ctx context.Context, app *shpyrdv1.Ap
 		// it, its previous release (#127).
 		pImage, pRes, pRelease := image, res, release
 		if fb := app.Status.Fallback; fb != nil && fb.Process == p.Name {
-			if prev := app.ReleaseByNumber(fb.Release); prev != nil {
+			if prev := app.ReleaseByNumber(fb.Release); prev != nil && ownsRelease(so, prev) {
 				pImage, pRes, pRelease = r.fallbackWorkload(prev, p, catalog, res)
 			}
 		}
@@ -1194,7 +1228,7 @@ func (r *AppReconciler) reconcileWorkloads(ctx context.Context, app *shpyrdv1.Ap
 			// A Recreate rollout stopped the running instance before the new
 			// one proved impossible to place: put the previous release back
 			// (#127) rather than leave the app down behind a locked rollout.
-			if prev := previousRelease(app, p.Name, image, sizeName); prev != nil {
+			if prev := previousRelease(app, so, p.Name, image, sizeName); prev != nil {
 				app.Status.Fallback = &shpyrdv1.FallbackStatus{Generation: app.Generation, Process: p.Name, Release: prev.Number, Message: health.reason}
 				fImage, fRes, fRelease := r.fallbackWorkload(prev, p, catalog, res)
 				if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, d, func() error {

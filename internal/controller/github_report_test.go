@@ -65,7 +65,7 @@ func shopAt(sha, phase string, rels ...shpyrdv1.Release) *shpyrdv1.App {
 }
 
 func release(n int, sha, description string) shpyrdv1.Release {
-	return shpyrdv1.Release{Number: n, Image: fmt.Sprintf("10.96.0.50:5000/apps/shop@sha256:%064d", n), Source: short(sha), Description: description, CreatedAt: metav1.NewTime(sourceNow)}
+	return shpyrdv1.Release{Number: n, Image: fmt.Sprintf("10.96.0.50:5000/apps/default/shop@sha256:%064d", n), Source: short(sha), Description: description, CreatedAt: metav1.NewTime(sourceNow)}
 }
 
 // setStatus changes what the App controller would have written.
