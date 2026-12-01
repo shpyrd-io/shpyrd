@@ -1851,6 +1851,30 @@ func (m *Memory) OAuthTokenByHash(_ context.Context, hash string) (*OAuthToken, 
 	return nil, ErrNotFound
 }
 
+func (m *Memory) OAuthTokenByID(_ context.Context, ws, id string) (*OAuthToken, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	w, err := m.ws(ws)
+	if err != nil {
+		return nil, err
+	}
+	for _, t := range m.otokens {
+		if t.ID == id && t.WorkspaceID == w.ID {
+			if m.now().After(t.ExpiresAt) {
+				return nil, ErrNotFound
+			}
+			out := t
+			for _, c := range m.oclients {
+				if c.ClientID == t.ClientID {
+					out.ClientName = c.Name
+				}
+			}
+			return &out, nil
+		}
+	}
+	return nil, ErrNotFound
+}
+
 func (m *Memory) RotateOAuthToken(_ context.Context, id, newHash string, expiresAt time.Time) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()

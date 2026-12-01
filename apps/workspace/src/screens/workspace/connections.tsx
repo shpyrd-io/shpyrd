@@ -65,7 +65,7 @@ export function Connections() {
                       trigger={<Button variant="ghost" size="icon-xs" icon={<Trash2 />} aria-label={`Cut ${c.client}`} />}
                       variant="destructive"
                       title={`Cut ${c.client}?`}
-                      description="It stops acting for the person within the hour."
+                      description="It stops acting for the person at once."
                       action="Cut"
                       onConfirm={() => revoke.mutate(c.id)}
                     />

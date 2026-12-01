@@ -678,6 +678,11 @@ type OAuth interface {
 	// OAuthTokenByHash finds a live refresh token; ErrNotFound when it is
 	// unknown or expired.
 	OAuthTokenByHash(ctx context.Context, hash string) (*OAuthToken, error)
+	// OAuthTokenByID finds a live refresh token of the workspace by its
+	// id, the connection's reference that stays the same across rotation;
+	// ErrNotFound when it is unknown, removed, of another workspace or
+	// expired.
+	OAuthTokenByID(ctx context.Context, ws, id string) (*OAuthToken, error)
 	// RotateOAuthToken replaces a token's hash (refresh token rotation)
 	// and records the use.
 	RotateOAuthToken(ctx context.Context, id, newHash string, expiresAt time.Time) error

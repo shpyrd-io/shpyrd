@@ -1813,6 +1813,15 @@ func (p *Postgres) OAuthTokenByHash(ctx context.Context, hash string) (*OAuthTok
 	return scanOAuthToken(p.pool.QueryRow(ctx, otokenSelect+` WHERE t.hash = $1 AND t.expires_at > now()`, hash))
 }
 
+func (p *Postgres) OAuthTokenByID(ctx context.Context, ws, id string) (*OAuthToken, error) {
+	wsID, err := p.wsID(ctx, p.pool, ws)
+	if err != nil {
+		return nil, err
+	}
+	t, err := scanOAuthToken(p.pool.QueryRow(ctx, otokenSelect+` WHERE t.id = $1 AND t.workspace_id = $2 AND t.expires_at > now()`, id, wsID))
+	return t, notFoundOnBadID(err)
+}
+
 func (p *Postgres) RotateOAuthToken(ctx context.Context, id, newHash string, expiresAt time.Time) error {
 	tag, err := p.pool.Exec(ctx, `UPDATE oauth_tokens SET hash = $2, expires_at = $3, last_used_at = now() WHERE id = $1`, id, newHash, expiresAt)
 	if err != nil {

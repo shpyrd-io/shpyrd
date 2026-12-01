@@ -300,12 +300,19 @@ func TestOAuthAndMCP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mint := func(workspace, audience, scope string, expires int64) string {
-		tok, err := s.host.Sign(oauthTokenType, oauthClaims{Issuer: "https://shpyrd.example.test", Subject: person.ID, Audience: audience, Email: ada.Email, Workspace: workspace, Scope: scope, ClientID: reg.ClientID, IssuedAt: 1, ExpiresAt: expires})
+	live, err := s.store.ListOAuthTokens(ctx, store.DefaultWorkspace, "")
+	if err != nil || len(live) != 1 {
+		t.Fatalf("connections: %+v %v", live, err)
+	}
+	mintFor := func(connection, workspace, audience, scope string, expires int64) string {
+		tok, err := s.host.Sign(oauthTokenType, oauthClaims{Issuer: "https://shpyrd.example.test", Subject: person.ID, Audience: audience, Email: ada.Email, Workspace: workspace, Scope: scope, ClientID: reg.ClientID, Connection: connection, IssuedAt: 1, ExpiresAt: expires})
 		if err != nil {
 			t.Fatal(err)
 		}
 		return tok
+	}
+	mint := func(workspace, audience, scope string, expires int64) string {
+		return mintFor(live[0].ID, workspace, audience, scope, expires)
 	}
 	const mcpAddress = "https://shpyrd.example.test/mcp"
 	writeToken := mint(store.DefaultWorkspace, mcpAddress, ScopeProjectsRead+" "+ScopeProjectsWrite, 1<<40)
@@ -437,6 +444,8 @@ func TestOAuthAndMCP(t *testing.T) {
 		"another address":   mint(store.DefaultWorkspace, "https://other.example.test/mcp", ScopeProjectsRead, 1<<40),
 		"another workspace": mint("elsewhere", mcpAddress, ScopeProjectsRead, 1<<40),
 		"expired":           mint(store.DefaultWorkspace, mcpAddress, ScopeProjectsRead, 1),
+		"no connection":     mintFor("", store.DefaultWorkspace, mcpAddress, ScopeProjectsRead, 1<<40),
+		"an unknown one":    mintFor("no-such-connection", store.DefaultWorkspace, mcpAddress, ScopeProjectsRead, 1<<40),
 	} {
 		req := httptest.NewRequest("POST", "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
 		req.Header.Set("Authorization", "Bearer "+tok)
@@ -487,9 +496,29 @@ func TestOAuthAndMCP(t *testing.T) {
 		t.Fatalf("refresh: %d %s", rec.Code, rec.Body.String())
 	}
 	var refreshed struct {
+		Access  string `json:"access_token"`
 		Refresh string `json:"refresh_token"`
 	}
 	_ = json.Unmarshal(rec.Body.Bytes(), &refreshed)
+	atMCP := func(access string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest("POST", "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
+		req.Header.Set("Authorization", "Bearer "+access)
+		rec := httptest.NewRecorder()
+		s.Handler().ServeHTTP(rec, req)
+		return rec
+	}
+	if rec := atMCP(refreshed.Access); rec.Code != http.StatusOK {
+		t.Errorf("the access token of a refresh: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := atMCP(tokens.Access); rec.Code != http.StatusOK {
+		t.Errorf("the access token of the same connection before it is cut: %d %s", rec.Code, rec.Body.String())
+	}
+	refusedAtMCP := func(what, access string) {
+		t.Helper()
+		if rec := atMCP(access); rec.Code != http.StatusUnauthorized || !strings.HasPrefix(rec.Header().Get("WWW-Authenticate"), "Bearer ") {
+			t.Errorf("%s at /mcp: %d %q", what, rec.Code, rec.Header().Get("WWW-Authenticate"))
+		}
+	}
 	if refreshed.Refresh == "" || refreshed.Refresh == tokens.Refresh {
 		t.Errorf("refresh token did not rotate")
 	}
@@ -508,11 +537,33 @@ func TestOAuthAndMCP(t *testing.T) {
 	if rec := form("/oauth/token", url.Values{"grant_type": {"refresh_token"}, "client_id": {reg.ClientID}, "refresh_token": {refreshed.Refresh}}, "", ""); rec.Code != http.StatusBadRequest {
 		t.Errorf("revoked refresh token: %d", rec.Code)
 	}
+	// Cutting the connection stops its access tokens at once.
+	refusedAtMCP("an access token of a connection cut from the dashboard", tokens.Access)
+	refusedAtMCP("the access token of its last refresh", refreshed.Access)
+	// A client that revokes its own refresh token stops its access tokens
+	// the same way.
+	rec = form("/oauth/authorize", decision, sid, csrf)
+	loc, _ = url.Parse(rec.Header().Get("Location"))
+	rec = form("/oauth/token", url.Values{"grant_type": {"authorization_code"}, "client_id": {reg.ClientID}, "code": {loc.Query().Get("code")}, "code_verifier": {verifier}, "redirect_uri": {"https://claude.ai/api/mcp/auth_callback"}}, "", "")
+	var second struct {
+		Access  string `json:"access_token"`
+		Refresh string `json:"refresh_token"`
+	}
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &second) != nil {
+		t.Fatalf("second connection: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := atMCP(second.Access); rec.Code != http.StatusOK {
+		t.Fatalf("the access token of a new connection: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := form("/oauth/revoke", url.Values{"client_id": {reg.ClientID}, "token": {second.Refresh}}, "", ""); rec.Code != http.StatusOK {
+		t.Fatalf("revoke by the client: %d %s", rec.Code, rec.Body.String())
+	}
+	refusedAtMCP("an access token of a connection the client revoked", second.Access)
 	// The MCP name is a workspace setting, shown at initialize.
 	if rec := do(t, s, "PATCH", "/api/workspace", `{"mcpName":"Acme Ops"}`, true); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"mcpName":"Acme Ops"`) {
 		t.Fatalf("mcp name: %d %s", rec.Code, rec.Body.String())
 	}
-	rec = mcp(`{"jsonrpc":"2.0","id":8,"method":"initialize","params":{}}`)
+	rec = viaAPI(personal.Token, "Authorization", "POST", "/mcp", `{"jsonrpc":"2.0","id":8,"method":"initialize","params":{}}`)
 	if !regexp.MustCompile(`"name":"Acme Ops"`).MatchString(rec.Body.String()) {
 		t.Errorf("renamed server: %s", rec.Body.String())
 	}

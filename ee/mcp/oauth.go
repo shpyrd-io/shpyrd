@@ -67,8 +67,11 @@ type oauthClaims struct {
 	Workspace string `json:"ws"`
 	Scope     string `json:"scope"`
 	ClientID  string `json:"client_id"`
-	IssuedAt  int64  `json:"iat"`
-	ExpiresAt int64  `json:"exp"`
+	// Connection is the id of the connection (the refresh token's row) the
+	// token was issued for; it stays the same when the refresh token rotates.
+	Connection string `json:"conn"`
+	IssuedAt   int64  `json:"iat"`
+	ExpiresAt  int64  `json:"exp"`
 }
 
 // oauthIssuer is the authorization server's identity: the workspace's
@@ -545,36 +548,48 @@ func (s *server) issueTokens(c *gin.Context, ws *store.Workspace, client *store.
 		return
 	}
 	now := time.Now()
-	claims := oauthClaims{
-		Issuer: s.oauthIssuer(c), Subject: person.ID, Audience: s.mcpResource(c), Email: person.Email, Name: person.Name,
-		Workspace: ws.Slug, Scope: scope, ClientID: client.ClientID, IssuedAt: now.Unix(), ExpiresAt: now.Add(oauthAccessTTL).Unix(),
-	}
-	access, err := s.h.Sign(oauthTokenType, claims)
-	if err != nil {
-		oauthError(c, http.StatusInternalServerError, "server_error", err.Error())
-		return
-	}
 	refresh := oauthRandom(32)
+	// The refresh token is stored before the answer: a new connection gets
+	// its id then, and a rotation keeps the id it has.
+	access := func(connection string) (string, error) {
+		return s.h.Sign(oauthTokenType, oauthClaims{
+			Issuer: s.oauthIssuer(c), Subject: person.ID, Audience: s.mcpResource(c), Email: person.Email, Name: person.Name,
+			Workspace: ws.Slug, Scope: scope, ClientID: client.ClientID, Connection: connection, IssuedAt: now.Unix(), ExpiresAt: now.Add(oauthAccessTTL).Unix(),
+		})
+	}
+	var signed string
 	if previous != nil {
+		signed, err = access(previous.ID)
+		if err != nil {
+			oauthError(c, http.StatusInternalServerError, "server_error", err.Error())
+			return
+		}
 		if err := s.h.Store().RotateOAuthToken(ctx, previous.ID, hashToken(refresh), now.Add(oauthRefreshTTL)); err != nil {
 			oauthError(c, http.StatusBadGateway, "server_error", err.Error())
 			return
 		}
 	} else {
-		if _, err := s.h.Store().CreateOAuthToken(ctx, ws.Slug, store.OAuthToken{ClientID: client.ClientID, Email: person.Email, Subject: person.ID, Scope: scope, Hash: hashToken(refresh), ExpiresAt: now.Add(oauthRefreshTTL)}); err != nil {
+		created, err := s.h.Store().CreateOAuthToken(ctx, ws.Slug, store.OAuthToken{ClientID: client.ClientID, Email: person.Email, Subject: person.ID, Scope: scope, Hash: hashToken(refresh), ExpiresAt: now.Add(oauthRefreshTTL)})
+		if err != nil {
 			oauthError(c, http.StatusBadGateway, "server_error", err.Error())
+			return
+		}
+		if signed, err = access(created.ID); err != nil {
+			_ = s.h.Store().DeleteOAuthToken(ctx, ws.Slug, created.ID)
+			oauthError(c, http.StatusInternalServerError, "server_error", err.Error())
 			return
 		}
 		s.h.AuditActor(c, person.Email, "oauth.token.issued", client.Name, "scope "+scope)
 	}
 	c.Header("Cache-Control", "no-store")
 	c.JSON(http.StatusOK, gin.H{
-		"access_token": access, "token_type": "Bearer", "expires_in": int(oauthAccessTTL.Seconds()),
+		"access_token": signed, "token_type": "Bearer", "expires_in": int(oauthAccessTTL.Seconds()),
 		"refresh_token": refresh, "scope": scope,
 	})
 }
 
-// oauthRevoke is POST /oauth/revoke (RFC 7009): a refresh token stops.
+// oauthRevoke is POST /oauth/revoke (RFC 7009): a refresh token stops, and
+// with it the access tokens issued for its connection.
 func (s *server) oauthRevoke(c *gin.Context) {
 	client, ok := s.clientAuth(c)
 	if !ok {
@@ -646,6 +661,13 @@ func (s *server) identifyWithOAuth(c *gin.Context) bool {
 		return true
 	}
 	ctx := c.Request.Context()
+	// The connection the token was issued for must still be live: cutting
+	// it stops its access tokens at once.
+	conn, err := s.h.Store().OAuthTokenByID(ctx, ws.Slug, claims.Connection)
+	if claims.Connection == "" || err != nil || conn.ClientID != claims.ClientID || conn.Subject != claims.Subject {
+		invalidToken(c, http.StatusUnauthorized, "the connection this token was issued for is not active; authorize again or refresh")
+		return true
+	}
 	person, err := s.h.Store().GetIdentity(ctx, ws.Slug, claims.Subject)
 	if err != nil || person.ID != claims.Subject || person.Subject == "" || person.Status == store.StatusSuspended {
 		invalidToken(c, http.StatusUnauthorized, "the token's owner is not available")
@@ -721,8 +743,8 @@ func (s *server) listConnections(c *gin.Context) {
 }
 
 // deleteConnection is DELETE /api/workspace/connections/:id: the person
-// (or an admin) revokes a client's refresh token; access tokens already
-// issued stop within the hour.
+// (or an admin) cuts a connection: its refresh token and the access
+// tokens issued for it stop at once.
 func (s *server) deleteConnection(c *gin.Context) {
 	roles, _ := s.h.RolesOf(c)
 	id, _ := ext.IdentityFrom(c)

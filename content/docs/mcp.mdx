@@ -35,7 +35,7 @@ A connection reaches the workspace through the MCP endpoint and its tools only. 
 
 ## Connections and revocation
 
-Your connected assistants are listed on **Workspace › Connections** with what they may do, when they were last used and until when; **Cut** revokes the assistant's access at once (a token it already holds stops within the hour). The assistant asks you to sign in again the next time. Admins see everyone's connections (`?all=true` on the API).
+Your connected assistants are listed on **Workspace › Connections** with what they may do, when they were last used and until when; **Cut** revokes the assistant's access at once: the access token it holds is refused with the next request. The assistant asks you to sign in again the next time. Admins see everyone's connections (`?all=true` on the API).
 
 ## For the platform operator
 

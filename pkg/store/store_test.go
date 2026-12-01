@@ -495,6 +495,13 @@ func TestOAuthRecords(t *testing.T) {
 			if got, err := s.OAuthTokenByHash(ctx, "r1"); err != nil || got.ID != tok.ID || got.ClientName != "Claude" {
 				t.Errorf("by hash: %+v %v", got, err)
 			}
+			// A connection is found by its id, in its own workspace, while it is live.
+			if got, err := s.OAuthTokenByID(ctx, ws, tok.ID); err != nil || got.ID != tok.ID || got.Subject != "principal-ada" || got.ClientName != "Claude" {
+				t.Errorf("by id: %+v %v", got, err)
+			}
+			if _, err := s.OAuthTokenByID(ctx, ws, "no-such-connection"); !errors.Is(err, ErrNotFound) {
+				t.Errorf("unknown id: %v", err)
+			}
 			if err := s.RotateOAuthToken(ctx, tok.ID, "r2", time.Now().Add(2*time.Hour)); err != nil {
 				t.Fatal(err)
 			}
@@ -504,8 +511,15 @@ func TestOAuthRecords(t *testing.T) {
 			if got, err := s.OAuthTokenByHash(ctx, "r2"); err != nil || got.LastUsedAt == nil {
 				t.Errorf("rotated: %+v %v", got, err)
 			}
-			if _, err := s.CreateOAuthToken(ctx, ws, OAuthToken{ClientID: "cl_1", Email: "bob@x.test", Hash: "r3", ExpiresAt: time.Now().Add(-time.Minute)}); err != nil {
+			if got, err := s.OAuthTokenByID(ctx, ws, tok.ID); err != nil || got.ID != tok.ID {
+				t.Errorf("by id after rotation: %+v %v", got, err)
+			}
+			expired, err := s.CreateOAuthToken(ctx, ws, OAuthToken{ClientID: "cl_1", Email: "bob@x.test", Hash: "r3", ExpiresAt: time.Now().Add(-time.Minute)})
+			if err != nil {
 				t.Fatal(err)
+			}
+			if _, err := s.OAuthTokenByID(ctx, ws, expired.ID); !errors.Is(err, ErrNotFound) {
+				t.Errorf("expired id: %v", err)
 			}
 			if _, err := s.OAuthTokenByHash(ctx, "r3"); !errors.Is(err, ErrNotFound) {
 				t.Errorf("expired token: %v", err)
@@ -518,6 +532,9 @@ func TestOAuthRecords(t *testing.T) {
 			}
 			if err := s.DeleteOAuthToken(ctx, ws, tok.ID); err != nil {
 				t.Fatal(err)
+			}
+			if _, err := s.OAuthTokenByID(ctx, ws, tok.ID); !errors.Is(err, ErrNotFound) {
+				t.Errorf("deleted id: %v", err)
 			}
 			if err := s.DeleteOAuthToken(ctx, ws, tok.ID); !errors.Is(err, ErrNotFound) {
 				t.Errorf("delete twice: %v", err)
