@@ -3,8 +3,8 @@ id: shpyrd-glo-001
 type: glossary
 title: Glossary
 status: active
-date: 2026-11-25
-related: [shpyrd-dec-001, shpyrd-dec-002, shpyrd-spec-001, shpyrd-spec-002, shpyrd-spec-003, shpyrd-spec-004]
+date: 2026-12-01
+related: [shpyrd-dec-001, shpyrd-dec-002, shpyrd-spec-001, shpyrd-spec-002, shpyrd-spec-003, shpyrd-spec-004, shpyrd-spec-008]
 ---
 
 Terms specific to this repository, in alphabetical order. Terms shared by
@@ -37,6 +37,14 @@ expires the name still belongs to the workspace. See shpyrd-spec-004.
 **Overlay.** The files beside an entry's `shpyrd.yaml`, laid over the
 checkout before a Dockerfile build.
 
+**Own repositories (of a project).** The repositories of the platform
+registry that belong to one project: the one its builds are pushed to, the
+repositories under it, and its build cache repository. They are recorded on
+the project's namespace. See shpyrd-spec-008.
+
+**Platform registry.** The registry the platform pushes built images to.
+See shpyrd-spec-008.
+
 **Push step.** The last step of a Dockerfile build: the server's
 `build-push` command, which uploads the image the build step wrote and
 reports its digest. It runs nothing of the project. See shpyrd-spec-006.
@@ -48,6 +56,9 @@ is not a valid hostname. See shpyrd-spec-004.
 **Registry maintenance.** The time the in-cluster registry is read-only
 for a garbage collection, told by a mark the collector writes. Builds wait,
 or run again, instead of failing. See shpyrd-spec-002.
+
+**Shared repositories.** The repositories of the platform registry that
+the platform publishes for every project's builds. See shpyrd-spec-008.
 
 **Version (of an entry).** The entry's folder (its digest) together with the
 commit of the code, resolved when the catalog was published. Not to be
