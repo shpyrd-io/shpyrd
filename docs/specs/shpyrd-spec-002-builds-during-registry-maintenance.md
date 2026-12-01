@@ -3,8 +3,8 @@ id: shpyrd-spec-002
 type: spec
 title: Builds during the registry's maintenance
 status: active
-date: 2026-11-23
-related: [shpyrd-les-001, shpyrd-spec-003]
+date: 2026-11-30
+related: [shpyrd-les-001, shpyrd-spec-003, shpyrd-spec-006]
 governs: [internal/controller/registry_maintenance.go, internal/controller/registrygc.go, internal/controller/build_failure.go, internal/controller/dockerfile.go, internal/cli/appclient.go]
 ---
 
@@ -112,8 +112,9 @@ a CLI that talks to the cluster with a kubeconfig are unchanged.
 
 ## What remains
 
-- A Dockerfile build already running when the switch lands, which fails at
-  its final push, ends as a failed release. A person deploys again.
+- A Dockerfile build already running when the switch lands, which fails in
+  its `push` step (shpyrd-spec-006), ends as a failed release. A person
+  deploys again.
 - A failure the controller first sees after the maintenance ended stays a
   failure. This needs the controller to restart between the build's failure
   and its next reconcile.
