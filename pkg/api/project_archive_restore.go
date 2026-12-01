@@ -474,10 +474,12 @@ func (s *Server) applyArchiveConfiguration(ctx context.Context, app *shpyrdv1.Ap
 		}
 		spec.Globals = &shpyrdv1.Globals{Disabled: true}
 		setSpecImage(&spec, m.Status.Image)
-		// A restored project runs images of its own repositories only.
-		if refusal := s.vetImage(ctx, current, spec.Image, true); refusal != nil {
-			return refusal
-		}
+	}
+	// The image the App is left with is judged in both modes: a restored
+	// project runs images of its own repositories only; a recovery may also
+	// bring back an image of the shared repositories or of another host.
+	if refusal := s.vetImage(ctx, current, spec.Image, portable); refusal != nil {
+		return refusal
 	}
 	for k, v := range m.Config {
 		config[k] = v

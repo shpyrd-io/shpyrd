@@ -223,6 +223,46 @@ func TestRestoredProjectRunsOnlyImagesOfItsOwnRepositories(t *testing.T) {
 	}
 }
 
+func TestRecoveredProjectRunsNoImageOutsideItsRepositories(t *testing.T) {
+	const shared = scopeHost + "/shpyrd/builder" + scopeSum
+	const elsewhere = "ghcr.io/example/shop" + scopeSum
+	s, cr, own := scopeFixture(t, "")
+	app := &shpyrdv1.App{}
+	if err := cr.Get(context.Background(), types.NamespacedName{Namespace: "app-shop", Name: "shop"}, app); err != nil {
+		t.Fatal(err)
+	}
+	foreign := scopeHost + "/apps/otherkey/other" + scopeSum
+	apply := func(specImage, statusImage string) error {
+		m := &projectArchiveMetadata{}
+		m.Spec.Image = specImage
+		m.Status.Image = statusImage
+		return s.applyArchiveConfiguration(context.Background(), app, m, false, nil)
+	}
+	for name, c := range map[string][2]string{
+		"in the status":    {"", foreign},
+		"in the spec only": {foreign, ""},
+		"in both":          {foreign, foreign},
+	} {
+		if err := apply(c[0], c[1]); err == nil {
+			t.Errorf("recovery %s: an image of another project was brought back", name)
+		}
+		if got := scopeSpecImage(t, cr); got != "" {
+			t.Errorf("recovery %s: spec.image = %q", name, got)
+		}
+	}
+	for _, image := range []string{own + scopeSum, shared, elsewhere} {
+		if err := apply(image, ""); err != nil {
+			t.Errorf("recovery of %s: %v", image, err)
+		}
+		if got := scopeSpecImage(t, cr); got != image {
+			t.Errorf("recovery of %s: spec.image = %q", image, got)
+		}
+		if err := apply("", image); err != nil {
+			t.Errorf("recovery of %s from the status: %v", image, err)
+		}
+	}
+}
+
 // Only the funnel (image_scope.go) assigns spec.image to something other
 // than the empty string; the judgement is in mutateApp, deploy, rollback,
 // run and restore.
