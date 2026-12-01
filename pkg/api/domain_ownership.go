@@ -244,3 +244,90 @@ func (s *Server) vetAppDomains(c *gin.Context, app *shpyrdv1.App, before []strin
 	setSpecDomains(app, list)
 	return nil
 }
+
+// hostsToChart are the ingress hosts the metrics of a project select: the
+// hosts of its spec.domains that the project may serve, in canonical form.
+// It is the read-side counterpart of vetDomains, applying the same rule to
+// what the App holds now (shpyrd-spec-004): a host that is not a valid
+// hostname, is a name of the platform or sits under its domains, is owned by
+// another workspace or is held by another project is left out. So is every
+// host when the answer could not be read; a host that is not known is never
+// taken to be the project's. Nothing here reaches the response.
+//
+// A project with no custom domains charts the host of its own address, which
+// is not judged. Without custom domains nothing is looked up, which keeps the
+// path every open Metrics tab repeats cheap.
+func (s *Server) hostsToChart(ctx context.Context, app *shpyrdv1.App) []string {
+	if len(app.Spec.Domains) == 0 {
+		return statusHosts(app)
+	}
+	ws := s.metricsWorkspace(ctx, app)
+	if ws == nil {
+		return nil
+	}
+	var candidates []string
+	seen := map[string]bool{}
+	for _, raw := range app.Spec.Domains {
+		host := canonicalHost(raw)
+		if seen[host] {
+			continue
+		}
+		seen[host] = true
+		if s.mayServeHost(ctx, ws, host) {
+			candidates = append(candidates, host)
+		}
+	}
+	if len(candidates) == 0 {
+		return nil
+	}
+	holders, refusal := s.domainHolders(ctx, app)
+	if refusal != nil {
+		return nil
+	}
+	out := candidates[:0]
+	for _, host := range candidates {
+		if _, held := holders[host]; !held {
+			out = append(out, host)
+		}
+	}
+	return out
+}
+
+// metricsWorkspace is the workspace record of the project's App; an App whose
+// workspace has no record is the default workspace's, as the index of hosts
+// takes it. nil when the record could not be read.
+func (s *Server) metricsWorkspace(ctx context.Context, app *shpyrdv1.App) *store.Workspace {
+	ws, err := s.store.Workspace(ctx, s.workspaceOfApp(ctx, app))
+	if errors.Is(err, store.ErrNotFound) {
+		ws, err = s.store.Workspace(ctx, s.defaultSlug(ctx))
+	}
+	if err != nil || ws == nil {
+		return nil
+	}
+	return ws
+}
+
+// mayServeHost is the part of the rule that is a host's alone: a plain valid
+// hostname, no name of the platform and none under its domains, and not owned
+// by another workspace than ws. A lookup that fails is a no.
+func (s *Server) mayServeHost(ctx context.Context, ws *store.Workspace, host string) bool {
+	// ValidHost ignores a port; a host with one is not a hostname to chart.
+	// What a write would not store as it is (normalizeHost) is not charted.
+	if !tenancy.ValidHost(host) || tenancy.Host(host) != host {
+		return false
+	}
+	if h, err := normalizeHost(host); err != nil || h != host {
+		return false
+	}
+	if s.platformNames().Platform(host) || s.platformDomainOf(host) != "" {
+		return false
+	}
+	if ws.Address != "" && (host == ws.Address || host == hostOnly(s.dashboardHostOf(ws))) {
+		return false
+	}
+	owner, err := tenancy.HostOwner(ctx, s.store, s.opts.Layout, host)
+	if err != nil {
+		return false
+	}
+	return owner == nil || owner.ID == ws.ID
+}
