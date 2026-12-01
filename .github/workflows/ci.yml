@@ -230,7 +230,25 @@ jobs:
           make dev-image SERVER_IMAGE=shpyrd-server:ci
       - name: The cluster (everything but the server)
         run: |
-          while [ ! -f "$RUNNER_TEMP/cluster.exit" ]; do sleep 5; done
+          # Cluster creation takes about 7 minutes here. Wait at most 20,
+          # well inside the job's 45, so that when it does not end the log
+          # and the state of the cluster are shown instead of the job being
+          # cancelled with nothing printed.
+          LIMIT=$(( ${CLUSTER_WAIT_SECONDS:-1200} ))
+          SECONDS=0
+          while [ ! -f "$RUNNER_TEMP/cluster.exit" ]; do
+            if [ "$SECONDS" -ge "$LIMIT" ]; then
+              echo "::error::Cluster creation did not end within $LIMIT seconds"
+              echo "--- What cluster creation wrote until now"
+              cat "$RUNNER_TEMP/cluster.log" || true
+              echo "--- The state of the cluster (each command bounded, none changes the result)"
+              timeout 30 kubectl --context kind-ci get nodes -o wide || true
+              timeout 30 kubectl --context kind-ci get pods -A -o wide || true
+              timeout 30 kubectl --context kind-ci get events -A --sort-by=.lastTimestamp 2>&1 | tail -n 50 || true
+              exit 1
+            fi
+            sleep 5
+          done
           cat "$RUNNER_TEMP/cluster.log"
           exit "$(cat "$RUNNER_TEMP/cluster.exit")"
       - name: Install the server built from this commit
