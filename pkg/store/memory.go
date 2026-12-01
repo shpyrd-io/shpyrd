@@ -1718,6 +1718,54 @@ func (m *Memory) CreateOAuthClient(_ context.Context, ws string, c OAuthClient) 
 	return &out, nil
 }
 
+func (m *Memory) RegisterOAuthClient(ctx context.Context, ws string, c OAuthClient, max int, unusedBefore time.Time) (*OAuthClient, error) {
+	m.mu.Lock()
+	w, err := m.ws(ws)
+	if err != nil {
+		m.mu.Unlock()
+		return nil, err
+	}
+	used := map[string]bool{}
+	for _, t := range m.otokens {
+		used[t.ClientID] = true
+	}
+	now := m.now()
+	for _, code := range m.ocodes {
+		if !now.After(code.ExpiresAt) {
+			used[code.ClientID] = true
+		}
+	}
+	var mine, removable []int // positions in m.oclients, oldest first
+	for i, e := range m.oclients {
+		if e.WorkspaceID != w.ID {
+			continue
+		}
+		mine = append(mine, i)
+		if e.CreatedAt.Before(unusedBefore) && !used[e.ClientID] {
+			removable = append(removable, i)
+		}
+	}
+	if need := len(mine) - max + 1; need > 0 {
+		if need > len(removable) {
+			m.mu.Unlock()
+			return nil, ErrFull
+		}
+		drop := map[int]bool{}
+		for _, i := range removable[:need] {
+			drop[i] = true
+		}
+		kept := m.oclients[:0:0]
+		for i, e := range m.oclients {
+			if !drop[i] {
+				kept = append(kept, e)
+			}
+		}
+		m.oclients = kept
+	}
+	m.mu.Unlock()
+	return m.CreateOAuthClient(ctx, ws, c)
+}
+
 func (m *Memory) OAuthClientByID(_ context.Context, clientID string) (*OAuthClient, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

@@ -15,10 +15,10 @@ The MCP server is an enterprise feature: always on shpyrd cloud, and on a self-h
 
 1. On **Workspace › MCP**, copy the **Address** (on shpyrd cloud, `https://acme.shpyrd.cloud/mcp`; on a cluster you run, `https://<workspace address>/mcp`).
 2. In Claude: **Settings › Connectors › Add custom connector**, paste the URL, **Connect**.
-3. Claude sends you to your workspace's sign-in; sign in as usual and **Allow** the connection. The consent page names the assistant and what it may do.
+3. Claude sends you to your workspace's sign-in; sign in as usual and **Allow** the connection. The consent page shows the name the assistant gave itself, the address its answer goes to, your workspace and account, and what it may do; the name is the assistant's own claim, and the page draws only its initial.
 4. In a conversation, enable the connector and ask. The server's name — what Claude shows — is set by a workspace admin on the same page, under **Assistant name**; by default it is *"\<workspace> on shpyrd"*.
 
-Any MCP client that speaks Streamable HTTP with OAuth 2.1 works the same way: the workspace publishes its authorization server (`/.well-known/oauth-authorization-server`), accepts dynamic client registration and requires PKCE.
+Any MCP client that speaks Streamable HTTP with OAuth 2.1 works the same way: the workspace publishes its authorization server (`/.well-known/oauth-authorization-server`), accepts dynamic client registration and requires PKCE. A workspace keeps at most 1000 registered clients: when it is full, registrations that were never used for a connection and are more than 24 hours old make room, and when there are none the registration is refused with `429`.
 
 ## What the assistant can do
 

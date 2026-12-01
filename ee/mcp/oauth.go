@@ -36,11 +36,14 @@ import (
 // consent page needs the dashboard session, nothing else.
 
 const (
-	oauthTokenType   = "shpyrd-oauth" // the JWT header's typ
-	oauthAccessTTL   = time.Hour
-	oauthRefreshTTL  = 30 * 24 * time.Hour
-	oauthCodeTTL     = 5 * time.Minute
-	oauthClientCap   = 1000 // registrations per workspace, against flooding
+	oauthTokenType  = "shpyrd-oauth" // the JWT header's typ
+	oauthAccessTTL  = time.Hour
+	oauthRefreshTTL = 30 * 24 * time.Hour
+	oauthCodeTTL    = 5 * time.Minute
+	oauthClientCap  = 1000 // registrations per workspace, against flooding
+	// oauthClientGrace is how long a registration that led to no
+	// connection is kept when its workspace is at the cap.
+	oauthClientGrace = 24 * time.Hour
 	oauthMaxRedirect = 8
 )
 
@@ -168,7 +171,11 @@ func (s *server) oauthRegister(c *gin.Context) {
 	if len(name) > 80 {
 		name = name[:80]
 	}
-	client, err := s.h.Store().CreateOAuthClient(c.Request.Context(), ws.Slug, store.OAuthClient{ClientID: clientID, SecretHash: secretHash, Name: firstNonEmpty(name, "an MCP client"), RedirectURIs: req.RedirectURIs})
+	client, err := s.h.Store().RegisterOAuthClient(c.Request.Context(), ws.Slug, store.OAuthClient{ClientID: clientID, SecretHash: secretHash, Name: firstNonEmpty(name, "an MCP client"), RedirectURIs: req.RedirectURIs}, oauthClientCap, time.Now().Add(-oauthClientGrace))
+	if errors.Is(err, store.ErrFull) {
+		oauthError(c, http.StatusTooManyRequests, "temporarily_unavailable", "this workspace has too many registered clients; try again later")
+		return
+	}
 	if err != nil {
 		oauthError(c, http.StatusBadGateway, "server_error", err.Error())
 		return
@@ -325,9 +332,9 @@ func (s *server) oauthAuthorize(c *gin.Context) {
 }
 
 // consentPage asks the person to allow the client what it asked for.
-// The name and the mark are the client's own say (it registered itself);
-// the host its answer goes to is named beside them, and that it cannot
-// make up.
+// The name is the client's own say (it registered itself) and the page
+// draws no brand mark for it, only its initial; the host its answer goes
+// to is named beside it, and that it cannot make up.
 func (s *server) consentPage(c *gin.Context, p *authorizeParams, id ext.Identity, csrf string) {
 	ws, _ := s.h.TenantOf(c)
 	scopeText := map[string]string{
@@ -337,7 +344,6 @@ func (s *server) consentPage(c *gin.Context, p *authorizeParams, id ext.Identity
 	page := pages.ConsentPage{
 		Title:     "Allow " + p.client.Name + "?",
 		Client:    p.client.Name,
-		Icon:      clientMark(p.client.Name),
 		Initial:   initialOf(p.client.Name),
 		Workspace: firstNonEmpty(ws.Name, "this workspace"),
 		Account:   firstNonEmpty(id.Email, id.Name),
@@ -361,33 +367,8 @@ func (s *server) consentPage(c *gin.Context, p *authorizeParams, id ext.Identity
 	c.Data(http.StatusOK, "text/html; charset=utf-8", []byte(pages.HTML(pages.Consent, page)))
 }
 
-// clientMark is the mark the consent page has for a client, by the name
-// it gave itself; "" for one it has none for.
-func clientMark(name string) string {
-	n := strings.ToLower(name)
-	for _, m := range []struct {
-		mark  string
-		names []string
-	}{
-		{"claude", []string{"claude"}},
-		{"openai", []string{"chatgpt", "openai", "codex"}},
-		{"gemini", []string{"gemini"}},
-		{"copilot", []string{"copilot"}},
-		{"cursor", []string{"cursor"}},
-		{"vscode", []string{"vs code", "vscode", "visual studio code"}},
-		{"warp", []string{"warp"}},
-	} {
-		for _, word := range m.names {
-			if strings.Contains(n, word) {
-				return m.mark
-			}
-		}
-	}
-	return ""
-}
-
-// initialOf is the first letter of a name, as the mark of a client the
-// page has none for.
+// initialOf is the first letter of a name, the mark the page draws for a
+// client.
 func initialOf(name string) string {
 	for _, r := range strings.TrimSpace(name) {
 		return strings.ToUpper(string(r))
