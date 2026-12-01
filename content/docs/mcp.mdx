@@ -29,7 +29,9 @@ Any MCP client that speaks Streamable HTTP with OAuth 2.1 works the same way: th
 | `get_logs` | the most recent log lines (how many, which process) |
 | `get_metrics` | requests, latency, errors, CPU and memory over a range, summarised (latest, average, peak) |
 
-The tools are **read-only** today and work **within your roles**: a project you cannot open does not exist to the assistant. A connection made with the default permission (`projects:read`) acts as a viewer, whatever your roles. A client may also ask for `projects:write` ("Change your projects: deploy, scale, configure"), which the consent page names: that connection acts with your project roles, through the workspace API. No connection gets a workspace owner's powers.
+The tools are **read-only** today and work **within your roles**: a project you cannot open does not exist to the assistant. A connection made with the default permission (`projects:read`) acts as a viewer, whatever your roles. A client may also ask for `projects:write` ("Change your projects: deploy, scale, configure"), which the consent page names: that connection acts with your project roles, within what the tools above do. No connection gets a workspace owner's powers.
+
+A connection reaches the workspace through the MCP endpoint and its tools only. Its access token is accepted at `/mcp` and nowhere else: the workspace API, with its tokens and settings, answers it with a refusal. To script the workspace, use a personal API token or `shpyrd login`.
 
 ## Connections and revocation
 

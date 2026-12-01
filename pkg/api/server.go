@@ -1074,6 +1074,14 @@ func (s *Server) optionalAuth() gin.HandlerFunc {
 
 func (s *Server) auth() gin.HandlerFunc {
 	return func(c *gin.Context) {
+		// A call the server makes to itself for a caller it already
+		// identified (Host.ServeAPI) is that caller.
+		if caller, ok := c.Request.Context().Value(inProcessKey{}).(inProcessCaller); ok {
+			ext.SetIdentity(c, caller.identity)
+			c.Set(rolesKey, caller.roles)
+			c.Next()
+			return
+		}
 		if s.opts.Token == "" && !s.opts.TokenDisabled {
 			c.Next()
 			return
@@ -1085,8 +1093,8 @@ func (s *Server) auth() gin.HandlerFunc {
 			return
 		}
 		// Then the identifiers extensions added (the MCP's OAuth access
-		// tokens, ee/mcp): an assistant acting for a person, within the
-		// token's scope.
+		// tokens, ee/mcp, which this API refuses: they are for the MCP
+		// endpoint only).
 		for _, identify := range s.identifiers {
 			if identify(c) {
 				if !c.IsAborted() {

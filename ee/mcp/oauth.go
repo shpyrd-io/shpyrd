@@ -608,32 +608,66 @@ func (s *server) oauthRevoke(c *gin.Context) {
 	c.Status(http.StatusOK) // always: RFC 7009 §2.2
 }
 
-// identifyWithOAuth accepts one of our access tokens as the request's
-// identity: the person it was issued to, with their roles narrowed to the
-// token's scope. It returns false for anything that is not such a token.
-func (s *server) identifyWithOAuth(c *gin.Context) bool {
+// accessTokenOf returns the claims of one of our access tokens that the
+// request carries as its bearer; ok is false for anything that is not such
+// a token (a personal API token, the admin token, any other string).
+func (s *server) accessTokenOf(c *gin.Context) (oauthClaims, bool) {
+	var claims oauthClaims
 	tok := bearerOf(c)
 	if tok == "" || api.IsAPIToken(tok) || strings.Count(tok, ".") != 2 || !strings.HasPrefix(tok, "eyJ") {
+		return claims, false
+	}
+	if err := s.h.Verify(tok, oauthTokenType, &claims); err != nil {
+		return claims, false
+	}
+	return claims, true
+}
+
+// refuseAccessToken answers a request to the workspace API that carries
+// one of our access tokens: it is for the MCP endpoint only. It returns
+// false for anything that is not such a token, so the other ways of
+// identifying the request go on.
+func (s *server) refuseAccessToken(c *gin.Context) bool {
+	if _, ok := s.accessTokenOf(c); !ok {
 		return false
 	}
-	var claims oauthClaims
-	if err := s.h.Verify(tok, oauthTokenType, &claims); err != nil {
+	abort(c, http.StatusForbidden, errors.New("this access token is for the MCP endpoint only"))
+	return true
+}
+
+// invalidToken refuses the MCP request's access token with the challenge
+// that tells the client to authorize again or refresh.
+func invalidToken(c *gin.Context, status int, desc string) {
+	c.Header("WWW-Authenticate", fmt.Sprintf(`Bearer realm="shpyrd", error="invalid_token", error_description="%s"`, desc))
+	abort(c, status, errors.New(desc))
+}
+
+// identifyWithOAuth accepts one of our access tokens as the identity of a
+// request to the MCP endpoint: the person it was issued to, with their
+// roles narrowed to the token's scope. It returns false for anything that
+// is not such a token.
+func (s *server) identifyWithOAuth(c *gin.Context) bool {
+	claims, ok := s.accessTokenOf(c)
+	if !ok {
 		return false
 	}
 	if time.Now().Unix() > claims.ExpiresAt {
-		c.Header("WWW-Authenticate", `Bearer realm="shpyrd", error="invalid_token", error_description="expired"`)
-		abort(c, http.StatusUnauthorized, errors.New("the access token expired; refresh it"))
+		invalidToken(c, http.StatusUnauthorized, "the access token expired; refresh it")
+		return true
+	}
+	if claims.Audience != s.mcpResource(c) {
+		invalidToken(c, http.StatusUnauthorized, "this token was not issued for this MCP endpoint")
 		return true
 	}
 	ws, err := s.h.TenantOf(c)
 	if err != nil || ws.Slug != claims.Workspace {
-		abort(c, http.StatusUnauthorized, errors.New("this token belongs to another workspace"))
+		invalidToken(c, http.StatusUnauthorized, "this token belongs to another workspace")
 		return true
 	}
 	ctx := c.Request.Context()
 	person, err := s.h.Store().GetIdentity(ctx, ws.Slug, claims.Subject)
 	if err != nil || person.ID != claims.Subject || person.Subject == "" || person.Status == store.StatusSuspended {
-		abort(c, http.StatusUnauthorized, errors.New("the token's owner is not available"))
+		invalidToken(c, http.StatusUnauthorized, "the token's owner is not available")
 		return true
 	}
 	owner := ext.Identity{Subject: person.ID, Issuer: person.Issuer, ExternalSubject: person.Subject, FederatedConnector: person.Connector, Email: person.Email, Name: person.Name, Provider: person.Provider, Groups: person.Groups}

@@ -24,6 +24,7 @@ import (
 	shpyrdv1 "github.com/shpyrd-io/shpyrd/api/v1alpha1"
 	"github.com/shpyrd-io/shpyrd/ee/licensing"
 	"github.com/shpyrd-io/shpyrd/pkg/api"
+	"github.com/shpyrd-io/shpyrd/pkg/authz"
 	"github.com/shpyrd-io/shpyrd/pkg/ext"
 	"github.com/shpyrd-io/shpyrd/pkg/kube"
 	"github.com/shpyrd-io/shpyrd/pkg/store"
@@ -53,6 +54,7 @@ type testServer struct {
 	*api.Server
 	store store.Store
 	host  api.Host
+	kube  *kubefake.Clientset
 }
 
 func newTestServer(t *testing.T, objs []client.Object) *testServer {
@@ -62,7 +64,8 @@ func newTestServer(t *testing.T, objs []client.Object) *testServer {
 		t.Fatal(err)
 	}
 	cr := crfake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).WithStatusSubresource(&shpyrdv1.App{}).Build()
-	k := &kube.Client{Kube: kubefake.NewSimpleClientset(), Namespace: "shpyrd-system"}
+	cs := kubefake.NewSimpleClientset()
+	k := &kube.Client{Kube: cs, Namespace: "shpyrd-system"}
 	st := store.NewMemory()
 	var issuer *httptest.Server
 	issuer = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -77,7 +80,7 @@ func newTestServer(t *testing.T, objs []client.Object) *testServer {
 	if grab.h == nil {
 		t.Fatal("the server did not mount the root extensions")
 	}
-	return &testServer{Server: s, store: st, host: grab.h}
+	return &testServer{Server: s, store: st, host: grab.h, kube: cs}
 }
 
 func do(t *testing.T, s *testServer, method, path, body string, auth bool) *httptest.ResponseRecorder {
@@ -272,8 +275,8 @@ func TestOAuthAndMCP(t *testing.T) {
 		t.Errorf("code reuse: %d", rec.Code)
 	}
 
-	// The access token works on the API as Ada, read-only: a viewer on
-	// shop (she is a developer), nothing on vault; no deploys.
+	// The access token is for the MCP endpoint only: the API refuses it on
+	// every route, in either header, and the handler does not run.
 	bearer := func(method, path, body string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(method, path, strings.NewReader(body))
 		if body != "" {
@@ -284,14 +287,102 @@ func TestOAuthAndMCP(t *testing.T) {
 		s.Handler().ServeHTTP(rec, req)
 		return rec
 	}
-	if rec := bearer("GET", "/api/me", ""); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"provider":"oauth"`) || !strings.Contains(rec.Body.String(), `"shop":"viewer"`) {
-		t.Errorf("me with access token: %d %s", rec.Code, rec.Body.String())
+	person, err := s.store.GetIdentity(ctx, store.DefaultWorkspace, ada.Email)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if rec := bearer("GET", "/api/projects/vault", ""); rec.Code != http.StatusForbidden {
-		t.Errorf("vault: %d", rec.Code)
+	mint := func(workspace, audience, scope string, expires int64) string {
+		tok, err := s.host.Sign(oauthTokenType, oauthClaims{Issuer: "https://shpyrd.example.test", Subject: person.ID, Audience: audience, Email: ada.Email, Workspace: workspace, Scope: scope, ClientID: reg.ClientID, IssuedAt: 1, ExpiresAt: expires})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tok
 	}
-	if rec := bearer("POST", "/api/projects/shop/deploy", `{"image":"x"}`); rec.Code != http.StatusForbidden {
-		t.Errorf("deploy with a read token: %d %s", rec.Code, rec.Body.String())
+	const mcpAddress = "https://shpyrd.example.test/mcp"
+	writeToken := mint(store.DefaultWorkspace, mcpAddress, ScopeProjectsRead+" "+ScopeProjectsWrite, 1<<40)
+	tokenCount := func() int {
+		rec := doCookie(t, s, "GET", "/api/tokens", "", sid, "")
+		var list []json.RawMessage
+		if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &list) != nil {
+			t.Fatalf("token list: %d %s", rec.Code, rec.Body.String())
+		}
+		return len(list)
+	}
+	tokensBefore := tokenCount()
+	viaAPI := func(tok, header, method, path, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		if header == "Authorization" {
+			req.Header.Set(header, "Bearer "+tok)
+		} else {
+			req.Header.Set(header, tok)
+		}
+		rec := httptest.NewRecorder()
+		s.Handler().ServeHTTP(rec, req)
+		return rec
+	}
+	for _, header := range []string{"Authorization", "X-Shpyrd-Token"} {
+		for _, call := range []struct{ method, path, body, tok string }{
+			{"GET", "/api/me", "", tokens.Access},
+			{"GET", "/api/projects", "", tokens.Access},
+			{"GET", "/api/projects/shop", "", tokens.Access},
+			{"GET", "/api/projects/vault", "", tokens.Access},
+			{"GET", "/api/tokens", "", tokens.Access},
+			{"POST", "/api/tokens", `{"name":"made-by-a-connection"}`, tokens.Access},
+			{"POST", "/api/projects/shop/deploy", `{"image":"x"}`, writeToken},
+		} {
+			rec := viaAPI(call.tok, header, call.method, call.path, call.body)
+			if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "for the MCP endpoint only") {
+				t.Errorf("%s %s with an access token in %s: %d %s", call.method, call.path, header, rec.Code, rec.Body.String())
+			}
+		}
+	}
+	if got := tokenCount(); got != tokensBefore {
+		t.Errorf("the person's tokens went from %d to %d", tokensBefore, got)
+	}
+	// A refusal is not a failed attempt with the admin token: the admin
+	// token still works from the same address, and nothing is audited as a
+	// failed token.
+	for i := 0; i < 40; i++ {
+		if rec := viaAPI(tokens.Access, "Authorization", "GET", "/api/me", ""); rec.Code != http.StatusForbidden {
+			t.Fatalf("refusal %d: %d %s", i, rec.Code, rec.Body.String())
+		}
+	}
+	if rec := do(t, s, "GET", "/api/me", "", true); rec.Code != http.StatusOK {
+		t.Errorf("the admin token after the refusals: %d %s", rec.Code, rec.Body.String())
+	}
+	events, _ := s.kube.CoreV1().Events("shpyrd-system").List(ctx, metav1.ListOptions{})
+	for _, ev := range events.Items {
+		if ev.Annotations["shpyrd.io/action"] == "auth.token_failed" {
+			t.Errorf("a refused access token was audited as a failed token: %+v", ev.Annotations)
+		}
+	}
+	// Nothing a client sends makes the API accept it: not the headers the
+	// in-process call of the tools sets, a cookie, nor a query parameter.
+	for _, h := range [][2]string{{"Accept", "application/json"}, {"X-Forwarded-For", "203.0.113.9"}} {
+		req := httptest.NewRequest("GET", "/api/projects", nil)
+		req.Header.Set("Authorization", "Bearer "+tokens.Access)
+		req.Header.Set(h[0], h[1])
+		rec := httptest.NewRecorder()
+		s.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Errorf("an access token with %s: %d %s", h[0], rec.Code, rec.Body.String())
+		}
+	}
+	req := httptest.NewRequest("GET", "/api/projects", nil)
+	req.AddCookie(&http.Cookie{Name: "access_token", Value: tokens.Access})
+	cookieRec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(cookieRec, req)
+	if cookieRec.Code == http.StatusOK {
+		t.Errorf("an access token in a cookie opened the API")
+	}
+	for _, q := range []string{"access_token", "token", "bearer", "shpyrd_token"} {
+		rec := do(t, s, "GET", "/api/projects?"+q+"="+tokens.Access, "", false)
+		if rec.Code == http.StatusOK {
+			t.Errorf("an access token in the query %q: %d %s", q, rec.Code, rec.Body.String())
+		}
 	}
 	// MCP: initialize, tools, calls.
 	mcp := func(body string) *httptest.ResponseRecorder { return bearer("POST", "/mcp", body) }
@@ -327,6 +418,53 @@ func TestOAuthAndMCP(t *testing.T) {
 	}
 	if rec := do(t, s, "GET", "/mcp", "", false); rec.Code != http.StatusMethodNotAllowed {
 		t.Errorf("GET /mcp: %d", rec.Code)
+	}
+
+	// The MCP endpoint takes only a token issued for this workspace's MCP
+	// address, even when the platform signed another one.
+	for name, tok := range map[string]string{
+		"another audience":  mint(store.DefaultWorkspace, "https://shpyrd.example.test/api", ScopeProjectsRead, 1<<40),
+		"no audience":       mint(store.DefaultWorkspace, "", ScopeProjectsRead, 1<<40),
+		"another address":   mint(store.DefaultWorkspace, "https://other.example.test/mcp", ScopeProjectsRead, 1<<40),
+		"another workspace": mint("elsewhere", mcpAddress, ScopeProjectsRead, 1<<40),
+		"expired":           mint(store.DefaultWorkspace, mcpAddress, ScopeProjectsRead, 1),
+	} {
+		req := httptest.NewRequest("POST", "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
+		req.Header.Set("Authorization", "Bearer "+tok)
+		rec := httptest.NewRecorder()
+		s.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized || !strings.HasPrefix(rec.Header().Get("WWW-Authenticate"), "Bearer ") {
+			t.Errorf("/mcp with a token of %s: %d %q", name, rec.Code, rec.Header().Get("WWW-Authenticate"))
+		}
+		if name == "expired" && !strings.Contains(rec.Body.String(), "expired") {
+			t.Errorf("an expired token is not told so: %s", rec.Body.String())
+		}
+	}
+	// A suspended person's access token is refused.
+	if _, err := s.store.SetIdentityStatus(ctx, store.DefaultWorkspace, person.ID, store.StatusSuspended); err != nil {
+		t.Fatal(err)
+	}
+	if rec := mcp(`{"jsonrpc":"2.0","id":9,"method":"tools/list"}`); rec.Code != http.StatusUnauthorized {
+		t.Errorf("a suspended person's token: %d %s", rec.Code, rec.Body.String())
+	}
+	if _, err := s.store.SetIdentityStatus(ctx, store.DefaultWorkspace, person.ID, store.StatusActive); err != nil {
+		t.Fatal(err)
+	}
+	// A personal API token works on the API and at /mcp, as before.
+	rec = doCookie(t, s, "POST", "/api/tokens", `{"name":"ci","projectRoles":{"shop":"viewer"}}`, sid, csrf)
+	var personal struct {
+		Token string `json:"token"`
+	}
+	if rec.Code != http.StatusCreated || json.Unmarshal(rec.Body.Bytes(), &personal) != nil || personal.Token == "" {
+		t.Fatalf("personal token: %d %s", rec.Code, rec.Body.String())
+	}
+	for _, path := range []string{"/api/me", "/api/projects"} {
+		if rec := viaAPI(personal.Token, "Authorization", "GET", path, ""); rec.Code != http.StatusOK {
+			t.Errorf("a personal token on %s: %d %s", path, rec.Code, rec.Body.String())
+		}
+	}
+	if rec := viaAPI(personal.Token, "Authorization", "POST", "/mcp", `{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"list_projects","arguments":{}}}`); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "shop") || strings.Contains(rec.Body.String(), "vault") {
+		t.Errorf("a personal token at /mcp: %d %s", rec.Code, rec.Body.String())
 	}
 
 	// Connections: Ada sees hers and revokes; refresh rotates; a revoked
@@ -368,6 +506,15 @@ func TestOAuthAndMCP(t *testing.T) {
 	rec = mcp(`{"jsonrpc":"2.0","id":8,"method":"initialize","params":{}}`)
 	if !regexp.MustCompile(`"name":"Acme Ops"`).MatchString(rec.Body.String()) {
 		t.Errorf("renamed server: %s", rec.Body.String())
+	}
+}
+
+// A connection with the read scope sees a project as a viewer, whatever
+// the person holds there.
+func TestAReadConnectionIsAViewer(t *testing.T) {
+	got := readOnlyRoles(authz.Roles{Projects: map[string]string{"shop": shpyrdv1.RoleDeveloper}}).Projects["shop"]
+	if got != shpyrdv1.RoleViewer {
+		t.Errorf("a read connection is %q on shop, want viewer", got)
 	}
 }
 

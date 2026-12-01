@@ -83,6 +83,9 @@ type tokenCaller struct {
 	identity ext.Identity
 	roles    authz.Roles
 	owner    ext.Identity
+	// signIn is true for the CLI's own credential (a sign-in, not a token
+	// made for a purpose).
+	signIn bool
 }
 
 // identifyWithToken tries an shp_... token; returns true when it was accepted.
@@ -95,6 +98,9 @@ func (s *Server) identifyWithToken(c *gin.Context) bool {
 	c.Set("shpyrd.roles", tc.roles)
 	// The person the token acts for: its GitHub link is theirs (RFC-0054).
 	c.Set(tokenOwnerKey, tc.owner)
+	if tc.signIn {
+		c.Set(signInTokenKey, true)
+	}
 	return true
 }
 
@@ -131,7 +137,7 @@ func (s *Server) resolveAPIToken(c *gin.Context, tok string) (*tokenCaller, bool
 		// The CLI's own credential (RFC-0052): the person, with the roles
 		// they hold now, as a dashboard session would be. What it can do
 		// follows their grants, up and down, for as long as it lasts.
-		return &tokenCaller{identity: owner, roles: ownerRoles, owner: owner}, true
+		return &tokenCaller{identity: owner, roles: ownerRoles, owner: owner, signIn: true}, true
 	}
 	// Token roles are the intersection: token cannot exceed what the owner has.
 	platform := minPlatformRole(apiTok.PlatformRole, ownerRoles.Platform)
@@ -300,6 +306,21 @@ type tokenCreateRequest struct {
 	ExpiresIn    string            `json:"expiresIn,omitempty"` // "30d", "90d", "365d"
 }
 
+// signInTokenKey is set when the request came with the CLI's sign-in
+// credential.
+const signInTokenKey = "shpyrd.signInToken"
+
+// mayCreateTokens says whether the request's caller is one that creates
+// tokens: a dashboard session, the CLI's sign-in credential, or the admin
+// token. A server that has no sign-in has no caller to refuse.
+func mayCreateTokens(c *gin.Context) bool {
+	id, ok := ext.IdentityFrom(c)
+	if !ok || c.GetBool(sessionAuthKey) || c.GetBool(signInTokenKey) {
+		return true
+	}
+	return id.Provider == "token" && id.Admin
+}
+
 func (s *Server) createToken(c *gin.Context) {
 	var req tokenCreateRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -311,10 +332,11 @@ func (s *Server) createToken(c *gin.Context) {
 		abort(c, http.StatusBadRequest, errors.New("name must be 1 to 80 characters"))
 		return
 	}
-	// A token never mints tokens: a leaked CI credential must not be able
-	// to grant itself persistence. People (sessions) and the admin token do.
-	if id, ok := ext.IdentityFrom(c); ok && id.Provider == "api-token" {
-		abort(c, http.StatusForbidden, fmt.Errorf("an API token cannot create tokens: sign in to the dashboard (Workspace, API tokens) or use `shpyrd login` with the admin token"))
+	// Only a person's own sign-in (the dashboard, or the CLI's sign-in
+	// credential) and the admin token create tokens: an API token, or an
+	// identity an extension made, does not.
+	if !mayCreateTokens(c) {
+		abort(c, http.StatusForbidden, fmt.Errorf("only a sign-in creates tokens: sign in to the dashboard (Workspace, API tokens) or use `shpyrd login` with the admin token"))
 		return
 	}
 	// Validate roles are within the caller's own.

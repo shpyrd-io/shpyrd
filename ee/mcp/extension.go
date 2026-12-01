@@ -41,7 +41,7 @@ func (extension) Types() []ext.ResourceType             { return nil }
 
 // MountRoot is api.RootExtension: the well-known documents, the OAuth
 // endpoints and /mcp at the workspace's root, the connections on /api, and
-// the OAuth access tokens among the ways a request is identified.
+// the refusal of OAuth access tokens on the workspace API.
 func (extension) MountRoot(h api.Host) error {
 	s := &server{h: h}
 	licensed := licensing.Require()
@@ -67,9 +67,9 @@ func (extension) MountRoot(h api.Host) error {
 	// The caller's connected assistants (RFC-0032).
 	h.API().GET("/workspace/connections", licensed, s.listConnections)
 	h.API().DELETE("/workspace/connections/:id", licensed, s.deleteConnection)
-	// An assistant acting for a person, within the token's scope: only
-	// while the license is in force.
-	h.AddIdentifier(func(c *gin.Context) bool { return licensing.Active() && s.identifyWithOAuth(c) })
+	// An access token is for the MCP endpoint only: the workspace API
+	// refuses it, while the license is in force.
+	h.AddIdentifier(func(c *gin.Context) bool { return licensing.Active() && s.refuseAccessToken(c) })
 	return nil
 }
 

@@ -23,8 +23,8 @@ import (
 // JSON-RPC. An assistant such as Claude adds it as a connector, signs the
 // person in through the workspace's OAuth 2.1 server (oauth.go), and asks
 // about their projects: what runs, its status, recent logs, metrics. The
-// tools call the platform's own API in-process with the same token, so
-// they see exactly what the person may see and nothing more.
+// tools call the platform's own API in-process as the caller /mcp
+// identified, so they see exactly what the person may see and nothing more.
 
 // mcpProtocolVersion is the newest protocol revision the server speaks;
 // older clients name theirs at initialize and get it echoed when known.
@@ -241,8 +241,8 @@ func (s *server) workspaceNameOf(c *gin.Context) string {
 }
 
 // apiCall performs one request against the platform's API in-process, as
-// the same caller (the Authorization header travels along), so tools see
-// what the person sees.
+// the caller the request was identified as (the call itself carries them,
+// not a header), so tools see what the person sees.
 func (s *server) apiCall(c *gin.Context, path string) (int, []byte) { return s.h.ServeAPI(c, path) }
 
 // resolveProject maps a slug or a display name to a slug the person may see.

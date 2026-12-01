@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -261,4 +262,65 @@ func hasRole(projects map[string]string, role string) bool {
 		}
 	}
 	return false
+}
+
+// Only a person's own sign-in (the dashboard, or the CLI's sign-in
+// credential) and the admin token create tokens; a personal token and an
+// identity an extension made do not.
+func TestOnlyASignInCreatesTokens(t *testing.T) {
+	s, _ := newTestServer(t, nil, nil)
+	ctx := t.Context()
+	sid, csrf, personID := signInPerson(t, s, "ana@example.test", store.WorkspaceRoleMember)
+	count := func() int {
+		list, err := s.store.ListTokens(ctx, store.DefaultWorkspace, personID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(list)
+	}
+	create := func(name, bearer string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest("POST", "/api/tokens", strings.NewReader(`{"name":"`+name+`"}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+bearer)
+		rec := httptest.NewRecorder()
+		s.Handler().ServeHTTP(rec, req)
+		return rec
+	}
+
+	// A dashboard session.
+	rec := doCookie(t, s, "POST", "/api/tokens", `{"name":"from the dashboard"}`, sid, csrf)
+	var personal TokenCreateView
+	if rec.Code != http.StatusCreated || json.Unmarshal(rec.Body.Bytes(), &personal) != nil || personal.Token == "" {
+		t.Fatalf("a dashboard session: %d %s", rec.Code, rec.Body.String())
+	}
+	// The credential of a CLI sign-in.
+	value, _, hash, err := GenerateToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	exp := time.Now().Add(time.Hour)
+	if _, err := s.store.CreateToken(ctx, store.DefaultWorkspace, store.APIToken{Name: "CLI on laptop", OwnerEmail: "ana@example.test", PrincipalID: personID, Kind: store.TokenKindSession, ExpiresAt: &exp}, hash); err != nil {
+		t.Fatal(err)
+	}
+	if rec := create("from the CLI", value); rec.Code != http.StatusCreated {
+		t.Errorf("a CLI sign-in: %d %s", rec.Code, rec.Body.String())
+	}
+	// The admin token.
+	if rec := create("from the admin token", testToken); rec.Code != http.StatusCreated {
+		t.Errorf("the admin token: %d %s", rec.Code, rec.Body.String())
+	}
+
+	before := count()
+	// A personal token.
+	if rec := create("from a token", personal.Token); rec.Code != http.StatusForbidden {
+		t.Errorf("a personal token: %d %s", rec.Code, rec.Body.String())
+	}
+	// An identity an extension's identifier made, even the person's own.
+	agent := asMCPAgent(t, s)
+	if rec := agent("ana@example.test", "POST", "/api/tokens", `{"name":"from an extension"}`); rec.Code != http.StatusForbidden {
+		t.Errorf("an extension's identity: %d %s", rec.Code, rec.Body.String())
+	}
+	if got := count(); got != before {
+		t.Errorf("the person's tokens went from %d to %d", before, got)
+	}
 }
