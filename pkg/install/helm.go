@@ -34,6 +34,43 @@ type helmClient struct {
 	settings *cli.EnvSettings
 	registry *registry.Client
 	log      *slog.Logger
+
+	// Chart fetching: zero values mean the defaults below. fetch replaces
+	// the Helm download, for tests.
+	fetch        func(*HelmSpec) (string, error)
+	fetchTries   int
+	fetchPause   time.Duration
+	fetchTimeout time.Duration
+}
+
+// A chart fetch is tried chartFetchTries times, pausing chartFetchPause
+// between tries, and a single try is abandoned after chartFetchTimeout:
+// Helm's downloader has no timeout of its own.
+const (
+	chartFetchTries   = 4
+	chartFetchPause   = 5 * time.Second
+	chartFetchTimeout = 2 * time.Minute
+)
+
+func (h *helmClient) tries() int {
+	if h.fetchTries > 0 {
+		return h.fetchTries
+	}
+	return chartFetchTries
+}
+
+func (h *helmClient) pause() time.Duration {
+	if h.fetchPause > 0 {
+		return h.fetchPause
+	}
+	return chartFetchPause
+}
+
+func (h *helmClient) timeout() time.Duration {
+	if h.fetchTimeout > 0 {
+		return h.fetchTimeout
+	}
+	return chartFetchTimeout
 }
 
 func newHelmClient(k *kube.Client, log *slog.Logger) (*helmClient, error) {
@@ -61,16 +98,45 @@ func (h *helmClient) config(namespace string) (*action.Configuration, error) {
 	return cfg, nil
 }
 
-// loadChart downloads (or reads from the Helm cache) and loads the chart.
-func (h *helmClient) loadChart(spec *HelmSpec) (*chart.Chart, error) {
-	cpo := action.ChartPathOptions{RepoURL: spec.Repo, Version: spec.Version}
-	inst := action.NewInstall(&action.Configuration{})
-	inst.SetRegistryClient(h.registry)
-	inst.ChartPathOptions = cpo
-	p, err := inst.ChartPathOptions.LocateChart(spec.Chart, h.settings)
-	if err != nil {
-		return nil, fmt.Errorf("locate chart %s %s: %w", spec.Chart, spec.Version, err)
+// locateChart downloads (or finds in the Helm cache) the chart and returns
+// its path: one try, which ends with ctx or after the fetch timeout even
+// when the download does not.
+func (h *helmClient) locateChart(ctx context.Context, spec *HelmSpec) (string, error) {
+	fetch := h.fetch
+	if fetch == nil {
+		fetch = func(spec *HelmSpec) (string, error) {
+			inst := action.NewInstall(&action.Configuration{})
+			inst.SetRegistryClient(h.registry)
+			inst.ChartPathOptions = action.ChartPathOptions{RepoURL: spec.Repo, Version: spec.Version}
+			return inst.ChartPathOptions.LocateChart(spec.Chart, h.settings)
+		}
 	}
+	type result struct {
+		path string
+		err  error
+	}
+	done := make(chan result, 1)
+	go func() {
+		p, err := fetch(spec)
+		done <- result{p, err}
+	}()
+	timer := time.NewTimer(h.timeout())
+	defer timer.Stop()
+	select {
+	case r := <-done:
+		if r.err != nil {
+			return "", fmt.Errorf("locate chart %s %s: %w", spec.Chart, spec.Version, r.err)
+		}
+		return r.path, nil
+	case <-timer.C:
+		return "", fmt.Errorf("locate chart %s %s: no answer after %s", spec.Chart, spec.Version, h.timeout())
+	case <-ctx.Done():
+		return "", fmt.Errorf("locate chart %s %s: %w", spec.Chart, spec.Version, ctx.Err())
+	}
+}
+
+// readChart loads the chart at path.
+func readChart(p string) (*chart.Chart, error) {
 	ch, err := loader.Load(p)
 	if err != nil {
 		return nil, fmt.Errorf("load chart %s: %w", p, err)

@@ -412,7 +412,7 @@ func (e *Engine) applyComponent(ctx context.Context, c *Component) error {
 
 	if c.Helm != nil {
 		e.rep.Step(c.Name, fmt.Sprintf("fetching chart %s %s", c.Helm.Chart, c.Helm.Version))
-		ch, vals, err := e.chartAndValues(c)
+		ch, vals, err := e.chartAndValues(ctx, c)
 		if err != nil {
 			return err
 		}
@@ -450,12 +450,30 @@ func (e *Engine) applyComponent(ctx context.Context, c *Component) error {
 	return nil
 }
 
-// chartAndValues fetches the chart (serialised: the Helm cache is not safe
-// for concurrent writers) and merges the values.
-func (e *Engine) chartAndValues(c *Component) (*chart.Chart, map[string]interface{}, error) {
-	e.chartMu.Lock()
-	loaded, err := e.helm.loadChart(c.Helm)
-	e.chartMu.Unlock()
+// chartAndValues fetches the chart and merges the values. The fetch is
+// serialised (the Helm cache is not safe for concurrent writers) and tried
+// again, with a pause, when it fails; it ends with ctx.
+func (e *Engine) chartAndValues(ctx context.Context, c *Component) (*chart.Chart, map[string]interface{}, error) {
+	var p string
+	for try := 1; ; try++ {
+		e.chartMu.Lock()
+		var err error
+		p, err = e.helm.locateChart(ctx, c.Helm)
+		e.chartMu.Unlock()
+		if err == nil {
+			break
+		}
+		if try >= e.helm.tries() || ctx.Err() != nil {
+			return nil, nil, err
+		}
+		e.rep.Step(c.Name, fmt.Sprintf("%v; try %d of %d failed, trying again in %s", err, try, e.helm.tries(), e.helm.pause()))
+		select {
+		case <-time.After(e.helm.pause()):
+		case <-ctx.Done():
+			return nil, nil, err
+		}
+	}
+	loaded, err := readChart(p)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -651,7 +669,7 @@ func (e *Engine) Export(ctx context.Context, dir string) error {
 				}})
 			}
 			if c.Helm != nil {
-				ch, vals, err := e.chartAndValues(c)
+				ch, vals, err := e.chartAndValues(ctx, c)
 				if err != nil {
 					return fmt.Errorf("%s: %w", c.Name, err)
 				}
