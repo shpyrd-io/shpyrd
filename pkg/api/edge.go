@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -58,6 +59,41 @@ func hostOnly(h string) string {
 		return host
 	}
 	return h
+}
+
+// appAddress validates the app parameter of the start route: a hostname,
+// optionally followed by ":" and a decimal port. It returns the address in
+// lower case, or false for anything else (user information, a path, a
+// query, a fragment, a backslash, whitespace, an empty or non-numeric port).
+func appAddress(v string) (string, bool) {
+	host, port, hasPort := strings.Cut(strings.ToLower(v), ":")
+	if host == "" || len(host) > 253 {
+		return "", false
+	}
+	for _, label := range strings.Split(host, ".") {
+		if label == "" || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return "", false
+		}
+		for _, r := range label {
+			if !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '-') {
+				return "", false
+			}
+		}
+	}
+	if hasPort {
+		if port == "" || len(port) > 5 {
+			return "", false
+		}
+		for _, r := range port {
+			if r < '0' || r > '9' {
+				return "", false
+			}
+		}
+		if n, _ := strconv.Atoi(port); n > 65535 {
+			return "", false
+		}
+	}
+	return strings.ToLower(v), true
 }
 
 // dashboardHost is the host (with port) of the platform's dashboard URL:
@@ -567,9 +603,13 @@ func (s *Server) edgeSignin(c *gin.Context) {
 // edgeStart is GET /.shpyrd/start?app=<host>&rd=<uri> on the dashboard host.
 func (s *Server) edgeStart(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
-	appHost := strings.ToLower(c.Query("app"))
-	app, err := s.appByHost(c, appHost)
-	if err != nil || workspaceOf(app) != s.workspace(c) {
+	appHost, valid := appAddress(c.Query("app"))
+	var app *shpyrdv1.App
+	var err error
+	if valid {
+		app, err = s.appByHost(c, appHost)
+	}
+	if !valid || err != nil || workspaceOf(app) != s.workspace(c) {
 		// Unknown, or an app of another workspace: its own dashboard signs
 		// people in, not this one.
 		s.edgePage(c, http.StatusBadRequest, "Unknown app", "That address does not belong to an app of this workspace.", nil)
