@@ -139,3 +139,61 @@ func TestWorkspaceExpiry(t *testing.T) {
 		}
 	}
 }
+
+// The platform's own rebuilds are not a workspace's activity: the weekly
+// refresh of the buildpacks gives every app a new image of the same source,
+// and a workspace nobody uses must still go idle. What a person did counts:
+// a new source, a config change, a rollback.
+func TestActivityIgnoresPlatformRebuilds(t *testing.T) {
+	ctx := context.Background()
+	st := store.NewMemory()
+	for _, slug := range []string{"quiet", "pushed", "tuned", "back"} {
+		if _, err := st.CreateWorkspace(ctx, store.Workspace{Slug: slug, Name: slug, Address: slug + ".shpyrd.test"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The store never answers a time before the workspace was created, so
+	// the releases are dated ahead of now for the test to tell them apart.
+	at := func(hours int) metav1.Time {
+		return metav1.NewTime(time.Now().Add(time.Duration(hours) * time.Hour).Truncate(time.Second))
+	}
+	app := func(ws string, rels ...shpyrdv1.Release) *shpyrdv1.App {
+		for i := range rels {
+			rels[i].Number = i + 1
+		}
+		return &shpyrdv1.App{
+			ObjectMeta: metav1.ObjectMeta{Name: "shop", Namespace: project.NamespaceIn(ws, "shop"), Labels: map[string]string{shpyrdv1.LabelWorkspace: ws}},
+			Status:     shpyrdv1.AppStatus{Releases: rels},
+		}
+	}
+	rel := func(image, source, config string, hours int) shpyrdv1.Release {
+		return shpyrdv1.Release{Image: image, Source: source, ConfigHash: config, CreatedAt: at(hours)}
+	}
+	rollback := rel("r/a@sha256:1", "archive aaa", "h1", 6)
+	rollback.RollbackTo = 1
+	base, c := newTestReconciler(t,
+		// Deployed once, then rebuilt twice by the platform.
+		app("quiet", rel("r/a@sha256:1", "archive aaa", "h1", 1), rel("r/a@sha256:2", "archive aaa", "h1", 3), rel("r/a@sha256:3", "archive aaa", "h1", 5)),
+		// A rebuild, then a person's new code.
+		app("pushed", rel("r/a@sha256:1", "3f2a9c1b8d7e", "h1", 1), rel("r/a@sha256:2", "3f2a9c1b8d7e", "h1", 3), rel("r/a@sha256:3", "9d8c7b6a5f4e", "h1", 4)),
+		// A rebuild, then a config change on the image it left.
+		app("tuned", rel("r/a@sha256:1", "archive aaa", "h1", 1), rel("r/a@sha256:2", "archive aaa", "h1", 3), rel("r/a@sha256:2", "archive aaa", "h2", 4)),
+		// A rebuild, then a rollback to the build before it.
+		app("back", rel("r/a@sha256:1", "archive aaa", "h1", 1), rel("r/a@sha256:2", "archive aaa", "h1", 3), rollback),
+	)
+	r := &WorkspaceReconciler{Client: c, Scheme: base.Scheme, Store: st, Config: Config{
+		Domain: "example.test", SystemNamespace: "shpyrd-system", ClusterIssuer: "letsencrypt", IngressClassExternal: "nginx", WildcardTLS: true,
+	}}
+	if _, err := r.Reconcile(ctx, ctrl.Request{}); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+	for slug, want := range map[string]metav1.Time{"quiet": at(1), "pushed": at(4), "tuned": at(4), "back": at(6)} {
+		ws, err := st.Workspace(ctx, slug)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ws.LastActivityAt == nil || !ws.LastActivityAt.Equal(want.Time) {
+			t.Errorf("%s: last activity = %v, want %v", slug, ws.LastActivityAt, want.Time)
+		}
+	}
+}
