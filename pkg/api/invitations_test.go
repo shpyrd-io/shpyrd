@@ -51,6 +51,22 @@ func TestWorkspaceRoles(t *testing.T) {
 	if !strings.Contains(ws.Body.String(), `"owners":["ada@example.test"]`) {
 		t.Errorf("workspace owners: %s", ws.Body.String())
 	}
+	// A person who signed in and holds nothing reads the workspace, not who
+	// owns it; neither does a member. An admin does.
+	owners := func(sid string) string {
+		t.Helper()
+		rec := doCookie(t, s, "GET", "/api/workspace", "", sid, "")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("reading the workspace: %d %s", rec.Code, rec.Body.String())
+		}
+		return rec.Body.String()
+	}
+	if body := owners(eveSID); !strings.Contains(body, `"owners":[]`) || strings.Contains(body, "ada@example.test") {
+		t.Errorf("a person with no role reads the owners: %s", body)
+	}
+	if body := owners(bobSID); !strings.Contains(body, `"owners":["ada@example.test"]`) {
+		t.Errorf("an admin reads the owners: %s", body)
+	}
 	// Eve, unlisted, has nothing now: no cluster, no project creation.
 	if rec := doCookie(t, s, "GET", "/api/me", "", eveSID, ""); !strings.Contains(rec.Body.String(), `"platform":""`) && strings.Contains(rec.Body.String(), `platform-admin`) {
 		t.Errorf("eve should have nothing: %s", rec.Body.String())
@@ -75,6 +91,9 @@ func TestWorkspaceRoles(t *testing.T) {
 	}
 	if rec := doCookie(t, s, "GET", "/api/me", "", eveSID, ""); !strings.Contains(rec.Body.String(), `"workspace":"member"`) || strings.Contains(rec.Body.String(), `platform-admin`) {
 		t.Errorf("eve as member: %s", rec.Body.String())
+	}
+	if body := owners(eveSID); !strings.Contains(body, `"owners":[]`) {
+		t.Errorf("a member reads the owners: %s", body)
 	}
 	if rec := doCookie(t, s, "POST", "/api/projects", `{"name":"eve-app"}`, eveSID, eveCSRF); rec.Code != http.StatusCreated {
 		t.Fatalf("member creating a project: %d %s", rec.Code, rec.Body.String())
