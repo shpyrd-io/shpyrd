@@ -75,7 +75,8 @@ type WorkspaceView struct {
 	// MCPURL where it answers (RFC-0032).
 	MCPName string `json:"mcpName"`
 	MCPURL  string `json:"mcpUrl"`
-	// Owners are the emails of the workspace's owners (RFC-0033).
+	// Owners are the emails of the workspace's owners (RFC-0033); empty
+	// for a caller who does not administer it.
 	// Owner is "operator" or "customer" (RFC-0078).
 	Owner     string    `json:"owner,omitempty"`
 	Owners    []string  `json:"owners"`
@@ -151,7 +152,17 @@ func (s *Server) getWorkspace(c *gin.Context) {
 		storeErr(c, err, "workspace")
 		return
 	}
+	// Any signed-in person may read this, which at an open workspace is
+	// anyone at all: who its owners are is for those who run it.
+	roles, err := s.rolesOf(c)
+	if err != nil {
+		abort(c, http.StatusBadGateway, err)
+		return
+	}
 	view := s.workspaceView(c, w)
+	if !roles.Can(authz.ClusterAdmin, "") {
+		view.Owners = []string{}
+	}
 	view.Sleep = w.Settings.Sleep
 	view.Limits = w.Settings.Limits
 	view.ProjectCaps = w.Settings.ProjectCaps
