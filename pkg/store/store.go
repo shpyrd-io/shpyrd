@@ -1117,7 +1117,8 @@ type Lifecycle interface {
 	SetWorkspaceProtected(ctx context.Context, slug string, on bool) (*Workspace, error)
 	// RefreshWorkspaceActivity computes when the workspace was last used
 	// from what the store holds (people seen, tokens used, projects woken)
-	// and the time the caller brings from outside (the last deploy), and
+	// and the time the caller brings from outside (the last release a
+	// person gave an app, not a rebuild by the platform), and
 	// records the latest; the time only moves forward.
 	RefreshWorkspaceActivity(ctx context.Context, slug string, seen time.Time) (*Workspace, error)
 	// BeginWorkspaceDeletion moves a workspace whose date has come to
