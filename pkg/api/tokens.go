@@ -365,14 +365,13 @@ func (s *Server) createToken(c *gin.Context) {
 		if key == "" {
 			key = slug // legacy or not yet mirrored: keep as-is
 		}
-		grantKeyRoles[key] = role
-	}
-	for proj, role := range grantKeyRoles {
 		// The caller's effective role, not only their grants: a workspace
-		// owner or admin administers every project (issue #31).
-		ownerRole := caller.ProjectRole(proj)
+		// owner or admin administers every project (issue #31). The refusal
+		// names the project as the caller did, never by its id: that would
+		// tell a project that exists from one that does not.
+		ownerRole := caller.ProjectRole(key)
 		if authz.RankRole(role) > authz.RankRole(ownerRole) {
-			abort(c, http.StatusBadRequest, fmt.Errorf("a token cannot be %s on %s: you are %s there", role, proj, roleOrNone(ownerRole)))
+			abort(c, http.StatusBadRequest, fmt.Errorf("a token cannot be %s on %s: you are %s there", role, slug, roleOrNone(ownerRole)))
 			return
 		}
 		switch role {
@@ -381,6 +380,7 @@ func (s *Server) createToken(c *gin.Context) {
 			abort(c, http.StatusBadRequest, fmt.Errorf("invalid role %q", role))
 			return
 		}
+		grantKeyRoles[key] = role
 	}
 	var exp *time.Time
 	if req.ExpiresIn != "" {

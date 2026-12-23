@@ -1144,11 +1144,34 @@ func (s *Server) auth() gin.HandlerFunc {
 			abort(c, http.StatusUnauthorized, errors.New("missing or invalid token"))
 			return
 		}
+		if !admitsSuspended(c) {
+			roles, err := s.rolesOf(c)
+			if err != nil {
+				abort(c, http.StatusBadGateway, fmt.Errorf("resolve roles: %w", err))
+				return
+			}
+			if roles.Suspended {
+				abort(c, http.StatusForbidden, errors.New("your access to this workspace is suspended; ask an administrator"))
+				return
+			}
+		}
 		// Who came with the session cookie, and nothing else: only they
 		// link a GitHub account (RFC-0054).
 		c.Set(sessionAuthKey, true)
 		c.Next()
 	}
+}
+
+// admitsSuspended says the route answers a person who was suspended or
+// removed while signed in. Their session stays, so the dashboard can tell
+// them and letting them in again needs no new sign-in, but it opens
+// nothing else: not the routes that ask for no role either.
+func admitsSuspended(c *gin.Context) bool {
+	switch c.FullPath() {
+	case "/api/me", "/api/auth/logout":
+		return true
+	}
+	return false
 }
 
 func (s *Server) config(c *gin.Context) {
