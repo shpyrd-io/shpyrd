@@ -31,7 +31,7 @@ func serverImageHasGate(vars map[string]string) bool {
 		return true
 	}
 	tag, _, _ := strings.Cut(strings.TrimPrefix(rest, ":"), "@")
-	if !release || !releaseTagRe.MatchString(tag) {
+	if !releaseTagRe.MatchString(tag) {
 		return false
 	}
 	named, err := version.ParseSemantic(tag)

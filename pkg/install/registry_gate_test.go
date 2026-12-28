@@ -34,6 +34,7 @@ func TestTheGateNeedsAServerImageThatHasIt(t *testing.T) {
 		"an earlier release's":         {map[string]string{VarVersion: "v1.10.0", VarServerImage: ServerImageRepo + ":v1.9.0"}, "false"},
 		"a release's, by a dev build":  {map[string]string{VarVersion: "dev", VarServerImage: ServerImageRepo + ":v1.9.0"}, "false"},
 		"a release's, by digest":       {map[string]string{VarVersion: "v1.9.0", VarServerImage: ServerImageRepo + "@sha256:0"}, "false"},
+		"a tag that is no release's":   {map[string]string{VarVersion: "v1.9.0", VarServerImage: ServerImageRepo + ":1.9.0"}, "false"},
 		"the latest release's":         {map[string]string{VarVersion: "v1.9.0", VarServerImage: ServerImageRepo + ":latest"}, "false"},
 		"a neighbour's name":           {map[string]string{VarVersion: "v1.9.0", VarServerImage: ServerImageRepo + "-mine:v1.0.0"}, "true"},
 		"an image for the gate":        {map[string]string{VarVersion: "dev", VarRegistryGateImage: "server:fixed"}, "true"},

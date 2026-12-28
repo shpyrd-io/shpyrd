@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 	"sync/atomic"
@@ -112,6 +113,20 @@ func TestNamespaceRecordIsWrittenOnceAndNeverGivenToAnother(t *testing.T) {
 	}
 	if got.Status.Phase != shpyrdv1.PhaseFailed {
 		t.Errorf("phase = %q, want Failed (%s)", got.Status.Phase, got.Status.Message)
+	}
+}
+
+// A record of another namespace that cannot be read stops this project from
+// being given one, and says nothing against it: what it has stays.
+func TestAnotherNamespacesUnreadableRecordTakesNothing(t *testing.T) {
+	app, bad := scopeApp("one", "ghcr.io/acme/app:1"), scopeNamespace("two")
+	bad.Annotations = map[string]string{imagescope.AnnotationRepositories: "nonsense"}
+	r, c := newTestReconciler(t, app, scopeNamespace("one"), bad)
+	if _, err := r.imageScope(t.Context(), app); !errors.Is(err, errScopeUnread) || errors.Is(err, imagescope.ErrRecord) || errors.Is(err, errScopeRecorded) {
+		t.Errorf("scope: %v", err)
+	}
+	if got := namespaceRecord(t, c, "one"); got != "" {
+		t.Errorf("recorded %q", got)
 	}
 }
 
