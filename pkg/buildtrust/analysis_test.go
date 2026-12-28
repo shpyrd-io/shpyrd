@@ -163,7 +163,7 @@ func TestABuildPodWithUnknownStepsIsRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Invalid is what ends the build with the message.
-	if out.Response == nil || out.Response.Allowed || out.Response.Patch != nil || out.Response.Result == nil || out.Response.Result.Reason != metav1.StatusReasonInvalid || !strings.Contains(out.Response.Result.Message, "does not run") {
+	if out.Response == nil || out.Response.Allowed || out.Response.Patch != nil || out.Response.Result == nil || out.Response.Result.Reason != metav1.StatusReasonInvalid || out.Response.Result.Code != http.StatusUnprocessableEntity || !strings.Contains(out.Response.Result.Message, "does not run") {
 		t.Errorf("response = %+v", out.Response)
 	}
 }
