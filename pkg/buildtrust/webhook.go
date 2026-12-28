@@ -11,6 +11,11 @@
 // workspace's ceiling, and the project's compute quota leaves out the
 // pods of PriorityClass. kpack names a class on its builds only when its
 // own two classes are switched on, so the pod gets the platform's here.
+//
+// Analysis: what the first step writes for the last one is kept where the
+// steps between only read it (analysis.go).
+//
+// Token: no step has the cluster API's credential (token.go).
 package buildtrust
 
 import (
@@ -159,7 +164,13 @@ func (s *Server) serveBuildPod(w http.ResponseWriter, r *http.Request) {
 	if err := json.Unmarshal(review.Request.Object.Raw, &pod); err != nil {
 		resp.Result = &metav1.Status{Message: "decode pod: " + err.Error(), Code: http.StatusBadRequest}
 		resp.Allowed = false
-	} else if patch := Patch(&pod, s.opts.Bundle); len(patch) > 0 {
+	} else if patch, err := Patch(&pod, s.opts.Bundle); err != nil {
+		// Invalid, not forbidden: kpack then ends the build with this message
+		// instead of asking for the same pod for ever.
+		resp.Result = &metav1.Status{Message: err.Error(), Code: http.StatusUnprocessableEntity, Reason: metav1.StatusReasonInvalid}
+		resp.Allowed = false
+		s.log.Error("build pod refused", "namespace", review.Request.Namespace, "pod", pod.Name, "err", err.Error())
+	} else if len(patch) > 0 {
 		raw, _ := json.Marshal(patch)
 		pt := admissionv1.PatchTypeJSONPatch
 		resp.Patch, resp.PatchType = raw, &pt
@@ -184,7 +195,9 @@ type Operation struct {
 // the pod names none, and mounts the bundle ConfigMap into every init and
 // regular container of pod with SSL_CERT_FILE pointing at it. Pods that
 // already carry the volume keep their containers as they are; containers
-// that already set the variable keep their value.
+// that already set the variable keep their value. It also keeps the
+// analysis apart (keepAnalysis), whose error refuses the pod, and leaves
+// the pod without the API's token (dropAPIToken).
 //
 // The API server's Priority plugin ran before the webhooks: the pod came
 // with no class, so it holds priority 0 and the default preemption policy,
@@ -196,7 +209,7 @@ type Operation struct {
 // is 0, so the priority stands; the policy is written here to the
 // class's. The quota plugin, last in the chain, matches its scope on the
 // name.
-func Patch(pod *corev1.Pod, bundle string) []Operation {
+func Patch(pod *corev1.Pod, bundle string) ([]Operation, error) {
 	var ops []Operation
 	if pod.Spec.PriorityClassName == "" {
 		ops = append(ops,
@@ -204,7 +217,13 @@ func Patch(pod *corev1.Pod, bundle string) []Operation {
 			Operation{Op: "add", Path: "/spec/preemptionPolicy", Value: PriorityClassPreemption},
 		)
 	}
-	return append(ops, trustOps(pod, bundle)...)
+	pod = pod.DeepCopy()
+	ops = append(ops, dropAPIToken(pod)...)
+	analysis, err := keepAnalysis(pod)
+	if err != nil {
+		return nil, err
+	}
+	return append(append(ops, analysis...), trustOps(pod, bundle)...), nil
 }
 
 // trustOps is the trust half of Patch; nil for a pod that carries the

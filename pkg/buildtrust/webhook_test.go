@@ -32,7 +32,7 @@ func buildPod() *corev1.Pod {
 // and has SSL_CERT_FILE, without disturbing what was there.
 func TestPatchAppliesToEveryContainer(t *testing.T) {
 	pod := buildPod()
-	ops := Patch(pod, "shpyrd-ca-bundle")
+	ops := mustPatch(t, pod)
 	raw, _ := json.Marshal(ops)
 	patch, err := jsonpatch.DecodePatch(raw)
 	if err != nil {
@@ -79,7 +79,7 @@ func TestPatchAppliesToEveryContainer(t *testing.T) {
 	}
 	// Idempotent: a pod that carries the volume and the class is not
 	// patched again.
-	if again := Patch(&out, "shpyrd-ca-bundle"); len(again) != 0 {
+	if again := mustPatch(t, &out); len(again) != 0 {
 		t.Errorf("second patch = %+v", again)
 	}
 }
@@ -114,17 +114,26 @@ func TestPatchPutsTheBuildOutsideTheWorkspaceCeiling(t *testing.T) {
 
 	trusted := buildPod()
 	trusted.Spec.Volumes = append(trusted.Spec.Volumes, corev1.Volume{Name: VolumeName})
-	ops := Patch(trusted, "shpyrd-ca-bundle")
+	ops := mustPatch(t, trusted)
 	if len(ops) != 2 || ops[0].Path != "/spec/priorityClassName" || ops[0].Value != PriorityClass || ops[1].Path != "/spec/preemptionPolicy" {
 		t.Errorf("a trusted pod without a class: ops = %+v, want the class and its policy alone", ops)
 	}
+}
+
+func mustPatch(t *testing.T, pod *corev1.Pod) []Operation {
+	t.Helper()
+	ops, err := Patch(pod, "shpyrd-ca-bundle")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ops
 }
 
 // applyPatch applies Patch to pod as the API server would and returns the
 // pod that results.
 func applyPatch(t *testing.T, pod *corev1.Pod) corev1.Pod {
 	t.Helper()
-	raw, _ := json.Marshal(Patch(pod, "shpyrd-ca-bundle"))
+	raw, _ := json.Marshal(mustPatch(t, pod))
 	patch, err := jsonpatch.DecodePatch(raw)
 	if err != nil {
 		t.Fatal(err)

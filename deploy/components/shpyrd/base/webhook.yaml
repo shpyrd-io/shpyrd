@@ -1,7 +1,9 @@
 # Admission webhook for kpack build pods (RFC-0059): every step of a build
 # talks to the registry and kpack cannot be told about a private CA, so
 # shpyrd-server mounts the cluster's trust bundle into each container of a
-# build pod and sets SSL_CERT_FILE (all steps are Go binaries). Scoped to
+# build pod and sets SSL_CERT_FILE (all steps are Go binaries). It also gives
+# the build's analysis a volume of its own and takes the cluster API's token
+# out of the pod (shpyrd-spec-011). Scoped to
 # pods labelled kpack.io/build in project namespaces; a failure blocks only
 # those pods, which kpack retries.
 apiVersion: cert-manager.io/v1
