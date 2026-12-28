@@ -2,6 +2,7 @@ package backup
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -10,6 +11,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -20,6 +23,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	dynfake "k8s.io/client-go/dynamic/fake"
 	kubefake "k8s.io/client-go/kubernetes/fake"
+	"sigs.k8s.io/yaml"
 
 	"github.com/shpyrd-io/shpyrd/pkg/store"
 )
@@ -29,7 +33,7 @@ import (
 // round trip needs the passphrase.
 func TestExportEncryptReadRoundTrip(t *testing.T) {
 	src := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/sources/abc123.tgz" {
+		if r.URL.Path == "/api/sources/abc1230000000000000000000000000000000000000000000000000000000000.tgz" {
 			_, _ = w.Write([]byte("tarball"))
 			return
 		}
@@ -52,7 +56,7 @@ func TestExportEncryptReadRoundTrip(t *testing.T) {
 	app := &unstructured.Unstructured{Object: map[string]interface{}{
 		"apiVersion": "shpyrd.io/v1alpha1", "kind": "App",
 		"metadata": map[string]interface{}{"name": "shop", "namespace": "app-shop", "uid": "x", "resourceVersion": "3", "ownerReferences": []interface{}{map[string]interface{}{"kind": "X"}}},
-		"spec":     map[string]interface{}{"source": map[string]interface{}{"blob": map[string]interface{}{"sha256": "abc123", "url": "http://shpyrd-server.shpyrd-system.svc/api/sources/abc123.tgz"}}},
+		"spec":     map[string]interface{}{"source": map[string]interface{}{"blob": map[string]interface{}{"sha256": "abc1230000000000000000000000000000000000000000000000000000000000", "url": "http://shpyrd-server.shpyrd-system.svc/api/sources/abc1230000000000000000000000000000000000000000000000000000000000.tgz"}}},
 		"status":   map[string]interface{}{"phase": "Running"},
 	}}
 	team := &unstructured.Unstructured{Object: map[string]interface{}{
@@ -108,7 +112,7 @@ func TestExportEncryptReadRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if a.Manifest.Cluster != "dev" || string(a.Files["sources/abc123.tgz"]) != "tarball" {
+	if a.Manifest.Cluster != "dev" || string(a.Files["sources/abc1230000000000000000000000000000000000000000000000000000000000.tgz"]) != "tarball" {
 		t.Errorf("archive = %+v", a.Manifest)
 	}
 	apps, err := a.Objects("projects/app-shop/apps.yaml")
@@ -251,17 +255,20 @@ func TestExportEncryptedSpoolsToDiskAndStreamsSources(t *testing.T) {
 	big := strings.Repeat("source bytes ", 4096)
 	src := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/api/sources/sized.tgz":
+		case "/api/sources/5151515151515151515151515151515151515151515151515151515151515151.tgz":
 			w.Header().Set("Content-Length", fmt.Sprint(len(big)))
 			_, _ = w.Write([]byte(big))
-		case "/api/sources/chunked.tgz":
+		case "/api/sources/c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4.tgz":
 			w.(http.Flusher).Flush() // no length: chunked
 			_, _ = w.Write([]byte("short"))
+		case "/api/sources/b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0.tgz":
+			w.WriteHeader(http.StatusInternalServerError)
 		default:
 			http.NotFound(w, r)
 		}
 	}))
 	defer src.Close()
+	at := map[string]string{} // where an app's source is, when not here
 	exporter := func(shas ...string) *Exporter {
 		kube := kubefake.NewSimpleClientset(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "app-shop", Labels: map[string]string{"shpyrd.io/project": "shop"}}})
 		var apps []runtime.Object
@@ -269,7 +276,7 @@ func TestExportEncryptedSpoolsToDiskAndStreamsSources(t *testing.T) {
 			apps = append(apps, &unstructured.Unstructured{Object: map[string]interface{}{
 				"apiVersion": "shpyrd.io/v1alpha1", "kind": "App",
 				"metadata": map[string]interface{}{"name": sha, "namespace": "app-shop"},
-				"spec":     map[string]interface{}{"source": map[string]interface{}{"blob": map[string]interface{}{"sha256": sha, "url": src.URL + "/api/sources/" + sha + ".tgz"}}},
+				"spec":     map[string]interface{}{"source": map[string]interface{}{"blob": map[string]interface{}{"sha256": sha, "url": cmp.Or(at[sha], src.URL) + "/api/sources/" + sha + ".tgz"}}},
 			}})
 		}
 		dyn := dynfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
@@ -285,7 +292,7 @@ func TestExportEncryptedSpoolsToDiskAndStreamsSources(t *testing.T) {
 	}
 
 	dir := t.TempDir()
-	f, man, err := exporter("sized", "chunked").ExportEncrypted(context.Background(), dir, "correct horse")
+	f, man, err := exporter("5151515151515151515151515151515151515151515151515151515151515151", "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4").ExportEncrypted(context.Background(), dir, "correct horse")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -314,17 +321,277 @@ func TestExportEncryptedSpoolsToDiskAndStreamsSources(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(a.Files["sources/sized.tgz"]) != big || string(a.Files["sources/chunked.tgz"]) != "short" || a.Manifest.Cluster != "dev" {
-		t.Errorf("sources: sized=%d chunked=%q cluster=%s", len(a.Files["sources/sized.tgz"]), a.Files["sources/chunked.tgz"], a.Manifest.Cluster)
+	if string(a.Files["sources/5151515151515151515151515151515151515151515151515151515151515151.tgz"]) != big || string(a.Files["sources/c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4.tgz"]) != "short" || a.Manifest.Cluster != "dev" {
+		t.Errorf("sources: sized=%d chunked=%q cluster=%s", len(a.Files["sources/5151515151515151515151515151515151515151515151515151515151515151.tgz"]), a.Files["sources/c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4.tgz"], a.Manifest.Cluster)
 	}
 
-	// A source the server does not have fails the export, naming it, and
-	// the half-written file is removed.
+	// One project's source that is gone, or was never here, does not cost
+	// the others their backup.
+	at["e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1"] = "https://builds.example.test"
+	if man, err := exporter("5151515151515151515151515151515151515151515151515151515151515151", "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1", "e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1").Export(context.Background(), io.Discard); err != nil || man.Sources != 1 || strings.Join(man.MissingSources, " ") != "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1" {
+		t.Errorf("a source is gone: %+v %v", man, err)
+	}
+	if man, err := exporter("e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1").Export(context.Background(), io.Discard); err != nil || len(man.MissingSources) != 0 {
+		t.Errorf("a source elsewhere: %+v %v", man, err)
+	}
+	// One archive, and it is gone: a small install still has its backup.
+	if man, err := exporter("a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1").Export(context.Background(), io.Discard); err != nil || strings.Join(man.MissingSources, " ") != "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1" {
+		t.Errorf("the only source is gone: %+v %v", man, err)
+	}
+
+	// A store that has none of them, or that fails, ends the export, and the
+	// half-written file is removed.
 	failed := t.TempDir()
-	if _, _, err := exporter("missing").ExportEncrypted(context.Background(), failed, "correct horse"); err == nil || !strings.Contains(err.Error(), "missing") {
-		t.Fatalf("missing source: %v", err)
+	for what, shas := range map[string][]string{"none of the 2": {"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1", "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"}, "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0: 500": {"5151515151515151515151515151515151515151515151515151515151515151", "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0"}} {
+		if _, _, err := exporter(shas...).ExportEncrypted(context.Background(), failed, "correct horse"); err == nil || !strings.Contains(err.Error(), what) {
+			t.Errorf("%s: %v", what, err)
+		}
 	}
 	if left, _ := os.ReadDir(failed); len(left) != 0 {
 		t.Errorf("files left after a failed export: %v", left)
+	}
+}
+
+// A value that is not a SHA-256 in lowercase hex is not a digest: nothing is
+// asked of the source server for it and the archive holds no source for it.
+// It is listed as missing when the archive is the platform's, and whether the
+// export succeeds depends on the other archives only.
+func TestExportSkipsAndListsADigestThatIsNotOne(t *testing.T) {
+	saved, gone := strings.Repeat("5a", 32), strings.Repeat("60", 32)
+	goneToo, broken := strings.Repeat("61", 32), strings.Repeat("b0", 32)
+	hex := strings.Repeat("0f", 32)
+	var asked []string
+	src := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked = append(asked, r.URL.RequestURI())
+		switch r.URL.Path {
+		case "/api/sources/" + saved + ".tgz":
+			_, _ = w.Write([]byte("tarball"))
+		case "/api/sources/" + broken + ".tgz":
+			w.WriteHeader(http.StatusInternalServerError)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer src.Close()
+	at := map[string]string{} // where an app's source is, when not here
+	exporter := func(shas ...string) *Exporter {
+		kube := kubefake.NewSimpleClientset(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "app-shop", Labels: map[string]string{"shpyrd.io/project": "shop"}}})
+		var apps []runtime.Object
+		for i, sha := range shas {
+			apps = append(apps, &unstructured.Unstructured{Object: map[string]interface{}{
+				"apiVersion": "shpyrd.io/v1alpha1", "kind": "App",
+				"metadata": map[string]interface{}{"name": fmt.Sprint("app", i), "namespace": "app-shop"},
+				"spec":     map[string]interface{}{"source": map[string]interface{}{"blob": map[string]interface{}{"sha256": sha, "url": cmp.Or(at[sha], src.URL) + "/api/sources/x.tgz"}}},
+			}})
+		}
+		dyn := dynfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
+			{Group: "shpyrd.io", Version: "v1alpha1", Resource: "apps"}:      "AppList",
+			{Group: "shpyrd.io", Version: "v1alpha1", Resource: "volumes"}:   "VolumeList",
+			{Group: "shpyrd.io", Version: "v1alpha1", Resource: "postgres"}:  "PostgresList",
+			{Group: "shpyrd.io", Version: "v1alpha1", Resource: "redis"}:     "RedisList",
+			{Group: "shpyrd.io", Version: "v1alpha1", Resource: "logdrains"}: "LogDrainList",
+			{Group: "dex.coreos.com", Version: "v1", Resource: "passwords"}:  "PasswordList",
+			{Group: "dex.coreos.com", Version: "v1", Resource: "connectors"}: "ConnectorList",
+		}, apps...)
+		return &Exporter{Kube: kube, Dynamic: dyn, SystemNamespace: "shpyrd-system", SourceBase: src.URL, Cluster: "dev"}
+	}
+
+	wrong := []string{
+		"%zz", "ab\x7fcd", "ab\ncd", "abc123", hex[:63], hex + "0", hex[:63] + "g",
+		strings.ToUpper(hex), "../" + hex, hex + "/x", hex + "?x=1", hex + "#x", hex + "\n",
+	}
+	for _, bad := range wrong {
+		asked = nil
+		var buf bytes.Buffer
+		man, err := exporter(saved, bad, gone).Export(context.Background(), &buf)
+		if err != nil {
+			t.Fatalf("%q: %v", bad, err)
+		}
+		want := []string{bad, gone}
+		slices.Sort(want)
+		if man.Sources != 1 || !slices.Equal(man.MissingSources, want) {
+			t.Errorf("%q: manifest = %+v", bad, man)
+		}
+		slices.Sort(asked)
+		if got := []string{"/api/sources/" + saved + ".tgz", "/api/sources/" + gone + ".tgz"}; !slices.Equal(asked, got) {
+			t.Errorf("%q: asked %q", bad, asked)
+		}
+		a, err := Read(&buf)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := a.Paths("sources/"); len(got) != 1 || got[0] != "sources/"+saved+".tgz" {
+			t.Errorf("%q: sources = %v", bad, got)
+		}
+		apps, err := a.Objects("projects/app-shop/apps.yaml")
+		if err != nil || len(apps) != 3 {
+			t.Fatalf("%q: apps: %v %d", bad, err, len(apps))
+		}
+		var shas []string
+		for _, app := range apps {
+			sha, _, _ := unstructured.NestedString(app.Object, "spec", "source", "blob", "sha256")
+			shas = append(shas, sha)
+		}
+		if !slices.Contains(shas, bad) {
+			t.Errorf("%q: apps hold %q", bad, shas)
+		}
+
+		// The only source of the install, and next to one that is gone.
+		for _, shas := range [][]string{{bad}, {bad, gone}} {
+			if man, err := exporter(shas...).Export(context.Background(), io.Discard); err != nil || man.Sources != 0 || len(man.MissingSources) != len(shas) {
+				t.Errorf("%q: %q: %+v %v", bad, shas, man, err)
+			}
+		}
+		// It neither saves nor fails an export the others decide.
+		for what, shas := range map[string][]string{"none of the 2": {bad, gone, goneToo}, broken + ": 500": {bad, broken}} {
+			if _, err := exporter(shas...).Export(context.Background(), io.Discard); err == nil || !strings.Contains(err.Error(), what) {
+				t.Errorf("%q: %s: %v", bad, what, err)
+			}
+		}
+
+		at[bad] = "https://builds.example.test"
+		if man, err := exporter(saved, bad).Export(context.Background(), io.Discard); err != nil || man.Sources != 1 || len(man.MissingSources) != 0 {
+			t.Errorf("%q elsewhere: %+v %v", bad, man, err)
+		}
+		delete(at, bad)
+	}
+
+	// A source server address that cannot be parsed ends the export, and the
+	// error does not carry the query of an app's address.
+	for _, sha := range []string{saved, "%zz"} {
+		e := exporter(sha)
+		e.SourceBase = "http://%zz"
+		if _, err := e.Export(context.Background(), io.Discard); err == nil || !strings.Contains(err.Error(), `source server address "http://%zz"`) {
+			t.Errorf("a wrong server address: %v", err)
+		}
+	}
+}
+
+// Every string of an exported object reads back as it was, as a value and as
+// a key, and so does everything around it; each document of the archive's
+// files is YAML on its own.
+func TestExportedObjectsReadBackAsTheyWere(t *testing.T) {
+	chars := []string{"\x00", "\t", "\n", "\r", "\r\n", "\x7f", "\u00a0", "\u2028", "\u2029", "\ufeff", "\ufffe", "\uffff", "\U0001F6A2"}
+	for r := rune(1); r <= 0x1f; r++ {
+		chars = append(chars, string(r))
+	}
+	for r := rune(0x80); r <= 0x9f; r++ {
+		chars = append(chars, string(r))
+	}
+	values := []string{
+		"", " ", "   ", " lead", "trail ", "\nlead", "\n\nlead", "trail\n", "trail\n\n\n", "a\n---\nb", "---", "\n---\n",
+		"true", "null", "~", "123", "1e3", "yes", "<<", "- a", "a: b", "# c", "\"q\"", `back\slash \u0041`, "<&>",
+		"shpyrd.io/project: other",
+	}
+	for _, c := range chars {
+		values = append(values, c, "a"+c+"b", c+"b", "a"+c)
+	}
+	asValues := func() []interface{} {
+		var out []interface{}
+		for _, v := range values {
+			out = append(out, v)
+		}
+		return out
+	}
+	stringMap := func() map[string]string {
+		out := map[string]string{"true": "true", "null": "null", "123": "123", strings.Repeat("k", 2000): "long"}
+		for i, v := range values {
+			out[v] = v
+			out[fmt.Sprint("v", i)] = v
+		}
+		return out
+	}
+	spec := func() map[string]interface{} {
+		byKey := map[string]interface{}{}
+		for k, v := range stringMap() {
+			byKey[k] = v
+		}
+		return map[string]interface{}{
+			"byKey": byKey, "list": asValues(),
+			"nested": []interface{}{map[string]interface{}{"a": []interface{}{[]interface{}{"x\u0085", int64(1)}, map[string]interface{}{}, []interface{}{}}, "b": byKey}},
+			"number": int64(9007199254740993), "negative": int64(-3), "fraction": 1.5, "large": 1e21,
+			"yes": true, "no": false, "none": nil, "emptyMap": map[string]interface{}{}, "emptyList": []interface{}{},
+			"zz": "the last field\n\n",
+		}
+	}
+	object := func(kind, namespace, name string) *unstructured.Unstructured {
+		u := &unstructured.Unstructured{Object: map[string]interface{}{"apiVersion": "shpyrd.io/v1alpha1", "kind": kind, "spec": spec()}}
+		u.SetName(name)
+		u.SetNamespace(namespace)
+		u.SetAnnotations(stringMap())
+		return u
+	}
+	app, team := object("App", "app-shop", "shop"), object("Team", "", "platform")
+
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "app-shop", Labels: map[string]string{"shpyrd.io/project": "shop"}, Annotations: stringMap()}}
+	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "shop-env", Namespace: "app-shop", Labels: map[string]string{"shpyrd.io/app": "shop"}, Annotations: stringMap()},
+		Data: map[string][]byte{"zz": []byte("v\n\n")}}
+	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "shpyrd-install", Namespace: "shpyrd-system"}, Data: stringMap()}
+	cm.Data["zz"] = "the last field\n\n"
+	global := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "shpyrd-global-env", Namespace: "shpyrd-system", Annotations: stringMap()}}
+
+	// Nothing cluster-scoped is listed today; list one kind for this test.
+	teams := schema.GroupVersionResource{Group: "shpyrd.io", Version: "v1alpha1", Resource: "teams"}
+	before := clusterKinds
+	clusterKinds = []schema.GroupVersionResource{teams}
+	defer func() { clusterKinds = before }()
+	dyn := dynfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
+		teams: "TeamList",
+		{Group: "shpyrd.io", Version: "v1alpha1", Resource: "apps"}:      "AppList",
+		{Group: "shpyrd.io", Version: "v1alpha1", Resource: "volumes"}:   "VolumeList",
+		{Group: "shpyrd.io", Version: "v1alpha1", Resource: "postgres"}:  "PostgresList",
+		{Group: "shpyrd.io", Version: "v1alpha1", Resource: "redis"}:     "RedisList",
+		{Group: "shpyrd.io", Version: "v1alpha1", Resource: "logdrains"}: "LogDrainList",
+		{Group: "dex.coreos.com", Version: "v1", Resource: "passwords"}:  "PasswordList",
+		{Group: "dex.coreos.com", Version: "v1", Resource: "connectors"}: "ConnectorList",
+	}, app, team)
+	e := &Exporter{Kube: kubefake.NewSimpleClientset(ns, secret, cm, global), Dynamic: dyn, SystemNamespace: "shpyrd-system", Cluster: "dev"}
+	var buf bytes.Buffer
+	if _, err := e.Export(context.Background(), &buf); err != nil {
+		t.Fatal(err)
+	}
+	a, err := Read(&buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	typed := func(obj interface{}, kind string) *unstructured.Unstructured {
+		u, err := toUnstructured(obj, "v1", kind)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return u
+	}
+	for path, want := range map[string]*unstructured.Unstructured{
+		"projects/app-shop/apps.yaml":          app.DeepCopy(),
+		"cluster/teams.yaml":                   team.DeepCopy(),
+		"projects/app-shop/namespace.yaml":     typed(ns, "Namespace"),
+		"projects/app-shop/secrets.yaml":       typed(secret, "Secret"),
+		"system/configmap-shpyrd-install.yaml": typed(cm, "ConfigMap"),
+		"system/secret-shpyrd-global-env.yaml": typed(global, "Secret"),
+	} {
+		clean(want)
+		got, err := a.Objects(path)
+		if err != nil || len(got) != 1 {
+			t.Fatalf("%s: %v %d", path, err, len(got))
+		}
+		if !reflect.DeepEqual(got[0].Object, want.Object) {
+			t.Errorf("%s: read back differs:\n%#v\nwant\n%#v", path, got[0].Object, want.Object)
+		}
+		// A YAML parser reads the document as it stands.
+		var plain, expected map[string]interface{}
+		if err := yaml.Unmarshal(a.Files[path], &plain); err != nil {
+			t.Fatalf("%s: %v", path, err)
+		}
+		j, err := json.Marshal(want.Object)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(j, &expected); err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(plain, expected) {
+			t.Errorf("%s: a YAML parser reads something else", path)
+		}
 	}
 }

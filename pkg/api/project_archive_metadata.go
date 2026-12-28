@@ -232,6 +232,9 @@ func (s *Server) exportProjectBlob(ctx context.Context, b *projectarchive.Bundle
 	if !sourceName.MatchString(sha + ".tgz") {
 		return errors.New("project source has no valid content digest")
 	}
+	if !s.sources.holds(m.Spec.Source.Blob) {
+		return errors.New("the project's source is not an archive uploaded for it here: deploy the project again, then export it")
+	}
 	var r io.ReadCloser
 	var err error
 	if s.sources.Bucket != nil {

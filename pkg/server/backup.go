@@ -75,6 +75,9 @@ func runBackup(logger *slog.Logger) error {
 		return err
 	}
 	logger.Info("backup uploaded", "name", name, "bytes", info.Size(), "projects", len(man.Projects), "objects", man.Objects, "sources", man.Sources)
+	if n := len(man.MissingSources); n > 0 {
+		logger.Warn("the source store no longer has archives projects build from: they are not in the backup", "missing", n, "digests", man.MissingSources)
+	}
 	if keep, _ := strconv.Atoi(os.Getenv("SHPYRD_BACKUP_KEEP")); keep > 0 {
 		if n, err := target.Prune(ctx, keep); err != nil {
 			logger.Warn("prune failed", "err", err.Error())

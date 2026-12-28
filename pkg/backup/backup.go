@@ -16,25 +16,33 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"filippo.io/age"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	utiljson "k8s.io/apimachinery/pkg/util/json"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 	"sigs.k8s.io/yaml"
 
 	shpyrdv1 "github.com/shpyrd-io/shpyrd/api/v1alpha1"
+	"github.com/shpyrd-io/shpyrd/pkg/objectstore"
 	"github.com/shpyrd-io/shpyrd/pkg/store"
 )
 
 // FormatVersion of the archive layout.
 const FormatVersion = 1
+
+// sourceDigest is the name the source store keeps an archive under.
+var sourceDigest = regexp.MustCompile(`^[a-f0-9]{64}$`)
 
 // Manifest describes an archive.
 type Manifest struct {
@@ -47,6 +55,10 @@ type Manifest struct {
 	Projects      []string  `json:"projects"`
 	Objects       int       `json:"objects"`
 	Sources       int       `json:"sources"`
+	// MissingSources are the archives an app builds from that are not in the
+	// backup, as the app names them: the platform's store no longer has them,
+	// or the digest is not a SHA-256 in lowercase hex.
+	MissingSources []string `json:"missingSources,omitempty"`
 }
 
 // Kinds exported, in restore order. Namespaced ones are read from every
@@ -145,7 +157,7 @@ func (e *Exporter) Export(ctx context.Context, w io.Writer) (*Manifest, error) {
 		var buf bytes.Buffer
 		for _, it := range items {
 			clean(&it)
-			b, err := yaml.Marshal(it.Object)
+			b, err := toYAML(it.Object)
 			if err != nil {
 				return err
 			}
@@ -251,7 +263,7 @@ func (e *Exporter) Export(ctx context.Context, w io.Writer) (*Manifest, error) {
 	if err != nil {
 		return nil, fmt.Errorf("list project namespaces: %w", err)
 	}
-	sources := map[string]string{}
+	sources, elsewhere := map[string]string{}, map[string]bool{}
 	for _, ns := range nsList.Items {
 		man.Projects = append(man.Projects, ns.Labels[shpyrdv1.LabelProject])
 		nsCopy := ns
@@ -268,7 +280,10 @@ func (e *Exporter) Export(ctx context.Context, w io.Writer) (*Manifest, error) {
 			if gvr.Resource == "apps" {
 				for _, app := range list.Items {
 					if u, ok, _ := unstructured.NestedString(app.Object, "spec", "source", "blob", "sha256"); ok && u != "" {
-						sources[u], _, _ = unstructured.NestedString(app.Object, "spec", "source", "blob", "url")
+						at, _, _ := unstructured.NestedString(app.Object, "spec", "source", "blob", "url")
+						if ours := objectstore.SameSourceHost(at, e.SourceBase); ours || sources[u] == "" {
+							sources[u], elsewhere[u] = at, !ours
+						}
 					}
 				}
 			}
@@ -304,21 +319,48 @@ func (e *Exporter) Export(ctx context.Context, w io.Writer) (*Manifest, error) {
 	sort.Strings(man.Projects)
 
 	// Source archives builds run from: content-addressed, fetched from the
-	// server the way kpack fetches them.
+	// server the way kpack fetches them. One that is gone, or whose digest is
+	// not one, is said in the manifest, and does not cost everyone the backup;
+	// when more than one is gone and none can be had, it is the store that
+	// does not answer, and the export fails. An app may build from an archive
+	// elsewhere, which is not the platform's to keep.
+	unasked := 0 // listed as missing without asking the store
 	if e.SourceBase != "" {
+		base := strings.TrimRight(e.SourceBase, "/")
+		if _, err := url.Parse(base); err != nil {
+			return nil, fmt.Errorf("source server address %q cannot be parsed", e.SourceBase)
+		}
 		httpc := e.HTTP
 		if httpc == nil {
 			httpc = &http.Client{Timeout: 2 * time.Minute}
 		}
 		for sha, sourceURL := range sources {
+			if !sourceDigest.MatchString(sha) {
+				if !elsewhere[sha] {
+					man.MissingSources = append(man.MissingSources, sha)
+					unasked++
+				}
+				continue
+			}
 			sourceQuery := ""
 			if u, err := url.Parse(sourceURL); err == nil && u.RawQuery != "" {
 				sourceQuery = "?" + u.RawQuery
 			}
-			req, _ := http.NewRequestWithContext(ctx, "GET", strings.TrimRight(e.SourceBase, "/")+"/api/sources/"+sha+".tgz"+sourceQuery, nil)
+			req, err := http.NewRequestWithContext(ctx, "GET", base+"/api/sources/"+sha+".tgz"+sourceQuery, nil)
+			if err != nil {
+				// The error quotes the whole address, its query included.
+				return nil, fmt.Errorf("source %s: no request can be made to %q", sha, e.SourceBase)
+			}
 			resp, err := httpc.Do(req)
 			if err != nil {
 				return nil, fmt.Errorf("source %s: %w", sha, err)
+			}
+			if resp.StatusCode == http.StatusNotFound {
+				resp.Body.Close()
+				if !elsewhere[sha] {
+					man.MissingSources = append(man.MissingSources, sha)
+				}
+				continue
 			}
 			if resp.StatusCode != http.StatusOK {
 				resp.Body.Close()
@@ -331,6 +373,11 @@ func (e *Exporter) Export(ctx context.Context, w io.Writer) (*Manifest, error) {
 			}
 			man.Sources++
 		}
+	}
+
+	sort.Strings(man.MissingSources)
+	if gone := len(man.MissingSources) - unasked; man.Sources == 0 && gone > 1 {
+		return nil, fmt.Errorf("the source store has none of the %d archives the projects build from", gone)
 	}
 
 	mb, _ := json.MarshalIndent(man, "", "  ")
@@ -390,6 +437,105 @@ func backupWorthy(name string) bool {
 		return false
 	}
 	return true
+}
+
+// toYAML writes an object as a YAML document that reads back as it is,
+// whatever its strings hold: maps and lists one entry per line, every string
+// quoted on its own line with what YAML does not take as it is escaped.
+func toYAML(object map[string]interface{}) ([]byte, error) {
+	j, err := json.Marshal(object)
+	if err != nil {
+		return nil, err
+	}
+	// Only maps, lists and scalars from here on.
+	var v map[string]interface{}
+	if err := utiljson.Unmarshal(j, &v); err != nil {
+		return nil, err
+	}
+	var buf bytes.Buffer
+	if err := writeYAML(&buf, v, ""); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+// plainKey is a map key YAML reads as that same string without quotes;
+// wordKey are the ones among them it reads as something else.
+var (
+	plainKey = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9._/-]{0,500}$`)
+	wordKey  = regexp.MustCompile(`(?i)^(y|n|yes|no|on|off|true|false|null)$`)
+)
+
+// writeYAML writes a non-empty map or list in block style.
+func writeYAML(buf *bytes.Buffer, v interface{}, indent string) error {
+	entry := func(head string, value interface{}) error {
+		buf.WriteString(indent + head)
+		m, isMap := value.(map[string]interface{})
+		l, isList := value.([]interface{})
+		if isMap && len(m) > 0 || isList && len(l) > 0 {
+			buf.WriteByte('\n')
+			return writeYAML(buf, value, indent+"  ")
+		}
+		s, err := scalarYAML(value)
+		if err != nil {
+			return err
+		}
+		buf.WriteString(" " + s + "\n")
+		return nil
+	}
+	switch v := v.(type) {
+	case map[string]interface{}:
+		keys := make([]string, 0, len(v))
+		for k := range v {
+			keys = append(keys, k)
+		}
+		slices.Sort(keys)
+		for _, k := range keys {
+			key := k
+			if !plainKey.MatchString(k) || wordKey.MatchString(k) {
+				var err error
+				if key, err = scalarYAML(k); err != nil {
+					return err
+				}
+			}
+			head := key + ":"
+			// YAML takes a key of more than 1024 characters only marked.
+			if utf8.RuneCountInString(key) > 1000 {
+				buf.WriteString(indent + "? " + key + "\n")
+				head = ":"
+			}
+			if err := entry(head, v[k]); err != nil {
+				return err
+			}
+		}
+	case []interface{}:
+		for _, item := range v {
+			if err := entry("-", item); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// scalarYAML is the JSON form of a scalar or an empty map or list, which is
+// also YAML once the characters JSON leaves raw and YAML does not are escaped.
+func scalarYAML(v interface{}) (string, error) {
+	var j bytes.Buffer
+	enc := json.NewEncoder(&j)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return "", err
+	}
+	var out strings.Builder
+	for _, r := range strings.TrimSuffix(j.String(), "\n") {
+		if r >= 0x7f && r <= 0x9f || r == 0xfeff || r == 0xfffe || r == 0xffff {
+			fmt.Fprintf(&out, `\u%04x`, r)
+			continue
+		}
+		out.WriteRune(r)
+	}
+	return out.String(), nil
 }
 
 // clean strips what does not survive a move between clusters.
@@ -494,7 +640,12 @@ func (a *Archive) Objects(path string) ([]unstructured.Unstructured, error) {
 			continue
 		}
 		u := unstructured.Unstructured{}
-		if err := yaml.Unmarshal([]byte(doc), &u.Object); err != nil {
+		j, err := yaml.YAMLToJSON([]byte(doc))
+		if err == nil {
+			// Whole numbers stay whole, as the cluster holds them.
+			err = utiljson.Unmarshal(j, &u.Object)
+		}
+		if err != nil {
 			return nil, fmt.Errorf("%s: %w", path, err)
 		}
 		if u.GetKind() != "" {

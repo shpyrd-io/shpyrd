@@ -307,7 +307,7 @@ func (r *Restorer) restoreProject(ctx context.Context, ns, slug string, res *Res
 			}
 			data, ok := r.Archive.Files["sources/"+sha+".tgz"]
 			if !ok {
-				res.Warnings = append(res.Warnings, fmt.Sprintf("%s: source %s is not in the archive; deploy it again", app.GetName(), sha[:12]))
+				res.Warnings = append(res.Warnings, fmt.Sprintf("%s: source %.12s is not in the archive; deploy it again", app.GetName(), sha))
 				continue
 			}
 			if r.UploadSource == nil && r.UploadSourceURL == nil {
@@ -327,7 +327,7 @@ func (r *Restorer) restoreProject(ctx context.Context, ns, slug string, res *Res
 				err = r.UploadSource(ctx, sha, data)
 			}
 			if err != nil {
-				return fmt.Errorf("upload source %s: %w", sha[:12], err)
+				return fmt.Errorf("upload source %.12s: %w", sha, err)
 			}
 			res.Sources++
 		}
