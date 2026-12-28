@@ -38,7 +38,8 @@ died, or a registry left read-only, and is not maintenance either. In both
 cases builds fail as they do for any other cause, with the same words.
 
 An install whose registry is external is never in maintenance: no collector
-runs there. A registry Deployment that is missing or cannot be read counts
+runs there. That a registry asks for a credential does not make it external:
+the platform's own asks for one too. A registry Deployment that is missing or cannot be read counts
 as not in maintenance.
 
 ## What is held

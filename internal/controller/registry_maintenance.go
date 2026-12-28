@@ -82,7 +82,8 @@ func registryInMaintenance(dep *appsv1.Deployment, now time.Time) bool {
 // that a switch just made is seen, and says it is in maintenance. A registry
 // that is not there, an external one, or one that cannot be read is not.
 func (r *AppReconciler) registryInMaintenance(ctx context.Context) bool {
-	if r.Config.RegistrySecret != "" {
+	// Not told by the credentials: the platform's own registry has them too.
+	if !r.Config.RegistryDeletes {
 		return false
 	}
 	var reader client.Reader = r.Client
