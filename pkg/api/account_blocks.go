@@ -237,7 +237,7 @@ func (s *Server) unblockAccount(c *gin.Context) {
 	}
 	for _, b := range list {
 		if b.ID == c.Param("id") {
-			if err := s.liftAccountBlock(c, b.Account, ""); err != nil {
+			if err := s.liftAccountBlock(c, b.Account, "", false); err != nil {
 				storeErr(c, err, "block")
 				return
 			}
@@ -260,8 +260,8 @@ func (s *Server) applyAccountBlock(c *gin.Context, b store.AccountBlock) (*store
 	return out, created, nil
 }
 
-func (s *Server) liftAccountBlock(c *gin.Context, a store.Account, why string) error {
-	b, err := s.store.UnblockAccount(c.Request.Context(), a)
+func (s *Server) liftAccountBlock(c *gin.Context, a store.Account, why string, service bool) error {
+	b, err := s.store.UnblockAccount(c.Request.Context(), a, service)
 	if err != nil {
 		return err
 	}
@@ -302,5 +302,5 @@ func (s *Server) blockAccountHook(ctx context.Context, b store.AccountBlock) (*s
 }
 
 func (s *Server) unblockAccountHook(ctx context.Context, a store.Account, why string) error {
-	return s.liftAccountBlock(s.platformContext(ctx, "/api/cluster/account-blocks"), a, why)
+	return s.liftAccountBlock(s.platformContext(ctx, "/api/cluster/account-blocks"), a, why, true)
 }
