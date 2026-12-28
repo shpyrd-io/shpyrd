@@ -9,6 +9,7 @@ CREATE TABLE account_blocks (
     email      TEXT NOT NULL DEFAULT '', -- as last seen, to recognise the account
     reason     TEXT NOT NULL DEFAULT '',
     blocked_by TEXT NOT NULL DEFAULT '',
+    service    BOOLEAN NOT NULL DEFAULT false, -- made by a service of the platform, not by a person
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     UNIQUE (issuer, connector, subject)
 );

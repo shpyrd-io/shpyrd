@@ -178,6 +178,37 @@ func TestAccountBlock(t *testing.T) {
 
 // An account is found by any email it has, with every identity it has: the
 // workspaces that know it by another email included.
+// A service may lift the block it made, so a person's block takes the place
+// of it, and never the other way round.
+func TestAPersonsBlockTakesThePlaceOfAServices(t *testing.T) {
+	for name, open := range implementations(t) {
+		t.Run(name, func(t *testing.T) {
+			ctx, s := context.Background(), open(t)
+			account := Account{Issuer: "https://idp.test", Subject: "ana"}
+			block := func(b AccountBlock, wantNew bool, by, reason string, service bool) string {
+				t.Helper()
+				b.Account = account
+				got, created, err := s.BlockAccount(ctx, b)
+				if err != nil || created != wantNew || got.BlockedBy != by || got.Reason != reason || got.Service != service || got.Email != "ana@example.test" {
+					t.Fatalf("block by %s: %+v %v %v", b.BlockedBy, got, created, err)
+				}
+				list, err := s.ListAccountBlocks(ctx)
+				if err != nil || len(list) != 1 || list[0].BlockedBy != by || list[0].Service != service {
+					t.Fatalf("list: %+v %v", list, err)
+				}
+				return got.ID
+			}
+			first := block(AccountBlock{Email: "ana@example.test", Reason: "left", BlockedBy: "idp", Service: true}, true, "idp", "left", true)
+			block(AccountBlock{Reason: "again", BlockedBy: "idp", Service: true}, false, "idp", "left", true)
+			if id := block(AccountBlock{Reason: "abuse", BlockedBy: "op"}, true, "op", "abuse", false); id != first {
+				t.Errorf("the block changed its id: %s, was %s", id, first)
+			}
+			block(AccountBlock{Reason: "left", BlockedBy: "idp", Service: true}, false, "op", "abuse", false)
+			block(AccountBlock{Reason: "other", BlockedBy: "op2"}, false, "op", "abuse", false)
+		})
+	}
+}
+
 func TestFindIdentitiesFollowsTheAccount(t *testing.T) {
 	for name, open := range implementations(t) {
 		t.Run(name, func(t *testing.T) {

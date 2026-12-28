@@ -157,6 +157,10 @@ func (a *Archive) ProjectNamespaces() []string {
 }
 
 func (r *Restorer) restoreSystem(ctx context.Context, res *Result) error {
+	// First of all: nobody blocked gets in while the rest comes back.
+	if err := r.restoreAccountBlocks(ctx, res); err != nil {
+		return err
+	}
 	// The install record is the new cluster's business: `cluster init`
 	// wrote what this infrastructure has. It travels in the archive for
 	// reading, not applying.
@@ -176,10 +180,6 @@ func (r *Restorer) restoreSystem(ctx context.Context, res *Result) error {
 			return err
 		}
 	}
-	// First of all: nobody blocked gets in while the rest comes back.
-	if err := r.restoreAccountBlocks(ctx, res); err != nil {
-		return err
-	}
 	if err := r.restoreStore(ctx, res); err != nil {
 		return err
 	}
@@ -187,7 +187,8 @@ func (r *Restorer) restoreSystem(ctx context.Context, res *Result) error {
 }
 
 // restoreAccountBlocks blocks again the accounts that were blocked when the
-// archive was made. One already blocked keeps its block.
+// archive was made. One already blocked keeps its block. One that cannot be
+// blocked is a warning, not the end of the restore.
 func (r *Restorer) restoreAccountBlocks(ctx context.Context, res *Result) error {
 	raw, ok := r.Archive.Files[AccountBlocksPath]
 	if !ok || r.BlockAccount == nil {
@@ -197,16 +198,19 @@ func (r *Restorer) restoreAccountBlocks(ctx context.Context, res *Result) error 
 	if err := json.Unmarshal(raw, &blocks); err != nil {
 		return fmt.Errorf("%s: %w", AccountBlocksPath, err)
 	}
+	restored := 0
 	for _, b := range blocks {
-		if b.Reason == "" {
+		if strings.TrimSpace(b.Reason) == "" {
 			b.Reason = "restored from a backup"
 		}
 		if err := r.BlockAccount(ctx, b); err != nil {
-			return fmt.Errorf("block account %s: %w", b.Subject, err)
+			res.Warnings = append(res.Warnings, fmt.Sprintf("account %s was blocked and is not now: %v; block it again", b.Subject, err))
+			continue
 		}
+		restored++
 		res.Created++
 	}
-	r.Log("  %d account blocks restored", len(blocks))
+	r.Log("  %d account blocks restored", restored)
 	return nil
 }
 

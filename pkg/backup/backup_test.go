@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -170,7 +171,7 @@ func TestRestore(t *testing.T) {
 		"projects/app-shop/postgres.yaml":      []byte("---\napiVersion: shpyrd.io/v1alpha1\nkind: Postgres\nmetadata: {name: db, namespace: app-shop}\nspec: {size: small}\n"),
 		"projects/app-shop/apps.yaml":          []byte("---\napiVersion: shpyrd.io/v1alpha1\nkind: App\nmetadata: {name: shop, namespace: app-shop}\nspec: {source: {blob: {sha256: abc123}}}\n"),
 		"sources/abc123.tgz":                   []byte("tarball"),
-		AccountBlocksPath:                      []byte(`[{"id":"1","issuer":"https://idp.test","connector":"c","subject":"u1","reason":"abuse","blockedBy":"op"},{"id":"2","issuer":"https://idp.test","subject":"u2"}]`),
+		AccountBlocksPath:                      []byte(`[{"id":"1","issuer":"https://idp.test","connector":"c","subject":"u1","reason":"abuse","blockedBy":"op"},{"id":"2","issuer":"https://idp.test","subject":"u2","reason":" "},{"id":"3","issuer":"https://idp.test","subject":"u3","reason":"x"}]`),
 		// An explicit workspace's dump (RFC-0033): its row and its teams.
 		"cluster/workspaces/acme.json": []byte(`{"version":1,"workspace":{"slug":"acme","name":"Acme","address":"acme.example.test","status":"active"},"teams":[{"name":"owners","members":["ana@acme.test"],"platformRole":"platform-admin"}]}`),
 	}}
@@ -192,6 +193,12 @@ func TestRestore(t *testing.T) {
 		BlockAccount: func(_ context.Context, b store.AccountBlock) error {
 			if len(imported.Teams)+len(byWorkspace) > 0 {
 				t.Error("people came back before the blocks")
+			}
+			if len(dyn.Actions()) > 0 {
+				t.Error("the platform's settings came back before the blocks")
+			}
+			if b.Subject == "u3" {
+				return errors.New("no")
 			}
 			blocked = append(blocked, b)
 			return nil
@@ -232,8 +239,11 @@ func TestRestore(t *testing.T) {
 	if d := byWorkspace["acme"]; d == nil || d.Workspace.Slug != "acme" || d.Workspace.Address != "acme.example.test" || len(d.Teams) != 1 {
 		t.Errorf("acme dump = %+v", d)
 	}
-	if len(blocked) != 2 || blocked[0].Connector != "c" || blocked[0].BlockedBy != "op" || blocked[0].Reason != "abuse" || blocked[1].Subject != "u2" || blocked[1].Reason == "" {
+	if len(blocked) != 2 || blocked[0].Connector != "c" || blocked[0].BlockedBy != "op" || blocked[0].Reason != "abuse" || blocked[1].Subject != "u2" || strings.TrimSpace(blocked[1].Reason) == "" {
 		t.Errorf("blocks = %+v", blocked)
+	}
+	if len(res.Warnings) != 1 || !strings.Contains(res.Warnings[0], "u3") {
+		t.Errorf("warnings = %q", res.Warnings)
 	}
 	if res.Created != 8 {
 		t.Errorf("a workspace dump is not a cluster object to apply: created = %d", res.Created)

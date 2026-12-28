@@ -34,9 +34,12 @@ type AccountBlock struct {
 	Account
 	// Email is the address last seen, to recognise the account by; it
 	// decides nothing.
-	Email     string    `json:"email,omitempty"`
-	Reason    string    `json:"reason,omitempty"`
-	BlockedBy string    `json:"blockedBy,omitempty"`
+	Email     string `json:"email,omitempty"`
+	Reason    string `json:"reason,omitempty"`
+	BlockedBy string `json:"blockedBy,omitempty"`
+	// Service says a service of the platform made the block, on what it
+	// heard from the identity provider; it may lift it by itself.
+	Service   bool      `json:"service,omitempty"`
 	CreatedAt time.Time `json:"createdAt"`
 }
 
@@ -48,7 +51,8 @@ type AccountBlocks interface {
 	// BlockAccount blocks an account and ends what it has open: sessions,
 	// API tokens, CLI credentials and OAuth connections, for good. On an
 	// account already blocked it ends them again, keeps the first block and
-	// reports false.
+	// reports false; a person's block takes the place of a service's, which
+	// the service could lift.
 	BlockAccount(ctx context.Context, b AccountBlock) (*AccountBlock, bool, error)
 	// UnblockAccount lifts a block; ErrNotFound when there is none. What
 	// the block ended does not come back.
@@ -100,11 +104,11 @@ func (p *Postgres) identities(ctx context.Context, where string, args ...any) ([
 	return out, rows.Err()
 }
 
-const accountBlockColumns = `id, issuer, connector, subject, email, reason, blocked_by, created_at`
+const accountBlockColumns = `id, issuer, connector, subject, email, reason, blocked_by, service, created_at`
 
 func scanAccountBlock(row pgx.Row) (*AccountBlock, error) {
 	var b AccountBlock
-	if err := row.Scan(&b.ID, &b.Issuer, &b.Connector, &b.Subject, &b.Email, &b.Reason, &b.BlockedBy, &b.CreatedAt); err != nil {
+	if err := row.Scan(&b.ID, &b.Issuer, &b.Connector, &b.Subject, &b.Email, &b.Reason, &b.BlockedBy, &b.Service, &b.CreatedAt); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrNotFound
 		}
@@ -138,8 +142,10 @@ func (p *Postgres) BlockAccount(ctx context.Context, b AccountBlock) (*AccountBl
 		return nil, false, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	tag, err := tx.Exec(ctx, `INSERT INTO account_blocks (id, issuer, connector, subject, email, reason, blocked_by) VALUES ($1,$2,$3,$4,$5,$6,$7)
- ON CONFLICT (issuer, connector, subject) DO NOTHING`, newID(), b.Issuer, b.Connector, b.Subject, normEmail(b.Email), b.Reason, b.BlockedBy)
+	tag, err := tx.Exec(ctx, `INSERT INTO account_blocks (id, issuer, connector, subject, email, reason, blocked_by, service) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+ ON CONFLICT (issuer, connector, subject) DO UPDATE SET email = CASE WHEN EXCLUDED.email <> '' THEN EXCLUDED.email ELSE account_blocks.email END,
+ reason = EXCLUDED.reason, blocked_by = EXCLUDED.blocked_by, service = false, created_at = now()
+ WHERE account_blocks.service AND NOT EXCLUDED.service`, newID(), b.Issuer, b.Connector, b.Subject, normEmail(b.Email), b.Reason, b.BlockedBy, b.Service)
 	if err != nil {
 		return nil, false, err
 	}
@@ -247,10 +253,16 @@ func (m *Memory) BlockAccount(_ context.Context, b AccountBlock) (*AccountBlock,
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.endAccess(b.Account)
-	if have, ok := m.blocks[b.Account]; ok {
+	have, ok := m.blocks[b.Account]
+	if ok && (!have.Service || b.Service) {
 		return &have, false, nil
 	}
 	b.ID, b.Email, b.CreatedAt = newID(), normEmail(b.Email), m.now()
+	if ok {
+		if b.ID = have.ID; b.Email == "" {
+			b.Email = have.Email
+		}
+	}
 	if m.blocks == nil {
 		m.blocks = map[Account]AccountBlock{}
 	}

@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -140,6 +141,10 @@ func (s *Server) findAccounts(c *gin.Context) {
 			v = &AccountView{Account: account, Email: p.Email, Name: p.Name, Blocked: p.Blocked, Workspaces: []AccountWorkspace{}}
 			at[account] = v
 			out = append(out, v)
+		} else if strings.EqualFold(p.Email, q) {
+			// Known by several addresses: shown, and blocked, by the one
+			// asked for.
+			v.Email, v.Name = p.Email, p.Name
 		}
 		if p.Realm != store.RealmWorkspace {
 			v.Console = true
@@ -178,16 +183,20 @@ func (s *Server) listAccountBlocks(c *gin.Context) {
 	c.JSON(http.StatusOK, list)
 }
 
+// maxBlockReason bounds a block's reason, whoever makes it.
+const maxBlockReason = 500
+
 // blockAccount is POST /api/cluster/account-blocks {issuer, connector,
-// subject, email?, reason, blockedBy?}. It suspends no workspace. A restore
-// of a backup says in blockedBy who had made the block; the audit trail has
-// who asks now.
+// subject, email?, reason, blockedBy?, service?}. It suspends no workspace. A
+// restore of a backup says in blockedBy and service who had made the block;
+// the audit trail has who asks now.
 func (s *Server) blockAccount(c *gin.Context) {
 	var req struct {
 		store.Account
 		Email     string `json:"email"`
 		Reason    string `json:"reason"`
 		BlockedBy string `json:"blockedBy"`
+		Service   bool   `json:"service"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		abort(c, http.StatusBadRequest, err)
@@ -198,8 +207,8 @@ func (s *Server) blockAccount(c *gin.Context) {
 		abort(c, http.StatusBadRequest, errors.New("name the account: its issuer, connector and subject"))
 		return
 	}
-	if req.Reason == "" || len(req.Reason) > 500 {
-		abort(c, http.StatusBadRequest, errors.New("give the reason, in 500 characters at most"))
+	if req.Reason == "" || len(req.Reason) > maxBlockReason {
+		abort(c, http.StatusBadRequest, fmt.Errorf("give the reason, in %d characters at most", maxBlockReason))
 		return
 	}
 	me, _ := ext.IdentityFrom(c)
@@ -207,7 +216,7 @@ func (s *Server) blockAccount(c *gin.Context) {
 		abort(c, http.StatusBadRequest, errors.New("you cannot block yourself"))
 		return
 	}
-	b, created, err := s.applyAccountBlock(c, store.AccountBlock{Account: req.Account, Email: req.Email, Reason: req.Reason, BlockedBy: firstNonEmpty(req.BlockedBy, actorName(me))})
+	b, created, err := s.applyAccountBlock(c, store.AccountBlock{Account: req.Account, Email: req.Email, Reason: req.Reason, BlockedBy: firstNonEmpty(req.BlockedBy, actorName(me)), Service: req.Service && req.BlockedBy != ""})
 	if err != nil {
 		abort(c, http.StatusBadGateway, err)
 		return
@@ -285,6 +294,10 @@ func accountTarget(b store.AccountBlock) string {
 // blockAccountHook and unblockAccountHook are ext.Deps.BlockAccount and
 // UnblockAccount: an extension that hears it from the identity provider.
 func (s *Server) blockAccountHook(ctx context.Context, b store.AccountBlock) (*store.AccountBlock, bool, error) {
+	b.Service = true
+	if len(b.Reason) > maxBlockReason {
+		b.Reason = strings.ToValidUTF8(b.Reason[:maxBlockReason], "")
+	}
 	return s.applyAccountBlock(s.platformContext(ctx, "/api/cluster/account-blocks"), b)
 }
 

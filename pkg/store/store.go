@@ -1114,6 +1114,9 @@ type Lifecycle interface {
 	// workspace, and why; the workspace must be suspended (the caller
 	// suspends first). Refused on one that is gone.
 	ScheduleWorkspaceDeletion(ctx context.Context, slug string, after time.Time, reason string) (*Workspace, error)
+	// CancelWorkspaceDeletion forgets the date and leaves the workspace as
+	// it is, suspended included. Refused on one that is gone.
+	CancelWorkspaceDeletion(ctx context.Context, slug string) (*Workspace, error)
 	// SetWorkspaceExpiry sets or clears (nil) the time an unclaimed
 	// workspace expires; ClaimWorkspace is clearing it.
 	SetWorkspaceExpiry(ctx context.Context, slug string, at *time.Time) (*Workspace, error)

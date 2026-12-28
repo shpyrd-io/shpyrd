@@ -306,6 +306,54 @@ func TestARestoredBlockKeepsItsAuthor(t *testing.T) {
 	}
 }
 
+// An account known by several addresses is shown by the one asked for,
+// which the block then records.
+func TestAnAccountIsShownByTheAddressAskedFor(t *testing.T) {
+	s, _ := newTestServer(t, nil, nil)
+	if _, err := s.store.CreateWorkspace(t.Context(), store.Workspace{Slug: "acme", Name: "Acme"}); err != nil {
+		t.Fatal(err)
+	}
+	for ws, email := range map[string]string{store.DefaultWorkspace: "zana@example.test", "acme": "ana.old@example.test"} {
+		if _, err := s.store.TouchIdentity(t.Context(), ws, store.Identity{Realm: store.RealmWorkspace, Email: email, Name: email, Issuer: "https://idp.test", Subject: "u1"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, q := range []string{"zana@example.test", "ana.old@example.test"} {
+		var found []AccountView
+		rec := do(t, s, "GET", "/api/cluster/accounts?q="+strings.ToUpper(q), "", true)
+		if err := json.Unmarshal(rec.Body.Bytes(), &found); err != nil || len(found) != 1 || found[0].Email != q || found[0].Name != q || len(found[0].Workspaces) != 2 {
+			t.Errorf("%s: %s", q, rec.Body)
+		}
+	}
+}
+
+// What an extension blocks is a service's, whatever it says; a restore keeps
+// whose each block was.
+func TestWhoseABlockIs(t *testing.T) {
+	s, _ := newTestServer(t, nil, nil)
+	b, _, err := s.deps().BlockAccount(t.Context(), store.AccountBlock{Account: fixtureAccount("ana@example.test"), Reason: strings.Repeat("é", 400), BlockedBy: "idp"})
+	if err != nil || !b.Service || len(b.Reason) != maxBlockReason {
+		t.Fatalf("by an extension: %+v %v", b, err)
+	}
+	post := func(subject, more string) (out store.AccountBlock) {
+		t.Helper()
+		rec := do(t, s, "POST", "/api/cluster/account-blocks", `{"issuer":"https://fixtures.test","subject":"`+subject+`","reason":"x"`+more+`}`, true)
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatalf("%d %s", rec.Code, rec.Body)
+		}
+		return out
+	}
+	if got := post("ana@example.test", ""); got.Service || got.BlockedBy != "admin token" {
+		t.Errorf("taken over: %+v", got)
+	}
+	if got := post("bia@example.test", `,"blockedBy":"idp","service":true`); !got.Service || got.BlockedBy != "idp" {
+		t.Errorf("restored: %+v", got)
+	}
+	if got := post("caio@example.test", `,"service":true`); got.Service {
+		t.Errorf("a person's block says it is a service's: %+v", got)
+	}
+}
+
 // Only the console's administrators see or make blocks.
 func TestAccountBlocksAreTheOperators(t *testing.T) {
 	s, _ := newTestServer(t, nil, nil)

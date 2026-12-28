@@ -33,8 +33,7 @@ one email are two accounts, and so are two connectors with one subject.
   answer may be 5 seconds old. This holds for a person a workspace suspends
   or removes too.
 - An app behind the platform's sign-in refuses the next request within about
-  25 seconds: the ingress keeps an answer for 20. A WebSocket an app already
-  has open stays open, because the platform is asked only when it begins.
+  25 seconds: the ingress keeps an answer for 20.
 - A credential that outlives a session (an API token, a CLI sign-in, an
   assistant connection) is made only after asking the store whether the
   session is still open, so a session a block ended makes none.
@@ -49,13 +48,15 @@ person set up to deploy from a repository keep deploying from it.
 ## Who may block
 
 The console's administrators, and an extension that hears of it from the
-identity provider (`ext.Deps.BlockAccount`). Nobody blocks themself. A
+identity provider (`ext.Deps.BlockAccount`), which may lift the blocks it
+made. A person's block takes the place of an extension's, so that only a
+person lifts it. Nobody blocks themself. A
 workspace's administrators do not lift a block: letting the person back in
 answers 409. A block needs a reason when a person makes it.
 
 Before confirming, the operator sees the workspaces the account is in, and
 which of them have no other owner. An account is found by any email it has
-in any workspace, and shown with all its workspaces.
+in any workspace, and shown with all its workspaces, by the email asked for.
 
 ## Unblocking
 
@@ -67,7 +68,8 @@ deleted too. A suspension a workspace made is its own and stays.
 
 The platform's backup lists the blocks (`cluster/account-blocks.json`), of no
 workspace. A restore makes them again before anything else, with who had
-made each one; an account blocked meanwhile keeps its block.
+made each one; an account blocked meanwhile keeps its block. One that cannot
+be made again is a warning at the end, and the restore goes on.
 
 A workspace's dump records a blocked person as suspended. Restored after
 an unblock, it leaves them suspended there until an administrator lets them
@@ -78,4 +80,4 @@ back in.
 `account.block` and `account.unblock`, once each, with who did it, the
 account and the reason. An unblock without a reason of its own records the
 reason of the block it lifts. Blocking a blocked account records nothing and keeps
-the first block.
+the first block, unless a person's takes the place of an extension's.
