@@ -3,6 +3,8 @@ package install
 import (
 	"context"
 	"fmt"
+	"net/netip"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
@@ -63,6 +65,23 @@ func platformDoor(namespace string, vars map[string]string) (*unstructured.Unstr
 		return nil, fmt.Errorf("network policy of %s: %w", namespace, err)
 	}
 	return &unstructured.Unstructured{Object: obj}, nil
+}
+
+// BlockedCIDRs are the ranges a VarBlockedCIDRs names.
+func BlockedCIDRs(list string) []string {
+	return strings.FieldsFunc(list, func(r rune) bool { return r == ',' || r == ' ' })
+}
+
+// checkBlockedCIDRs refuses what a network policy would not take, and a
+// range that is everything.
+func checkBlockedCIDRs(list string) error {
+	for _, c := range BlockedCIDRs(list) {
+		p, err := netip.ParsePrefix(c)
+		if err != nil || !p.Addr().Is4() || p.Bits() == 0 || p.Masked() != p {
+			return fmt.Errorf("%s: %q is not a range of IPv4 addresses like 10.0.1.0/24", VarBlockedCIDRs, c)
+		}
+	}
+	return nil
 }
 
 // closePlatformDoor writes the policy of a component's namespace, which

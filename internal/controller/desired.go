@@ -147,6 +147,9 @@ type Config struct {
 	// PodCIDR, when known, lets the project network policy block egress to
 	// pods of other projects while allowing the internet.
 	PodCIDR string
+	// BlockedCIDRs are the further ranges no project's pod opens a
+	// connection to: the nodes' own, say.
+	BlockedCIDRs []string
 	// RegistrySecret names the dockerconfigjson Secret in SystemNamespace
 	// with the registry's credentials; "" when the registry needs none
 	// (the in-cluster registry). It is mirrored into every project

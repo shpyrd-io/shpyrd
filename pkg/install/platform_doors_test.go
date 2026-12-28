@@ -117,6 +117,21 @@ func TestPlatformServicesRefuseProjects(t *testing.T) {
 	}
 }
 
+func TestTheRangesProjectsDoNotReachAreRanges(t *testing.T) {
+	for list, ok := range map[string]bool{
+		"": true, "10.0.1.0/24": true, "10.0.1.0/24, 10.0.2.0/24": true,
+		"10.0.1.0": false, "10.0.1.7/24": false, "0.0.0.0/0": false, "fd00::/8": false, "10.0.1.0/24,nodes": false,
+	} {
+		_, err := New(nil, Options{Profile: "oci", Vars: map[string]string{VarDomain: "example.com", VarBlockedCIDRs: list}, Reporter: &quiet{}})
+		if (err == nil) != ok {
+			t.Errorf("%q: %v", list, err)
+		}
+	}
+	if got := strings.Join(BlockedCIDRs("10.0.1.0/24, 10.0.2.0/24,"), " "); got != "10.0.1.0/24 10.0.2.0/24" {
+		t.Errorf("ranges = %s", got)
+	}
+}
+
 // Every component of such a namespace writes the policy, before it
 // installs anything, and an export carries it once.
 func TestTheDoorIsClosedBeforeTheComponentRuns(t *testing.T) {

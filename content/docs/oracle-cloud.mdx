@@ -247,6 +247,8 @@ Disks and databases made before block storage are on a node's own disk (`shpyrd-
 - **Pins**: a move pins what it moved to a node. With disks on block storage the pins have no purpose; `shpyrd-ctl cluster unpin <project-id>` clears them and the scheduler places the project by pool (each pinned process and database restarts once).
 - **Retained volumes** appear in `shpyrd-ctl cluster status` and on the project's placement page; delete them there after checking the project, three days on. The `RetainedDiskOlderThanThreeDays` alert reminds you.
 
+**The nodes' own addresses.** `projects_reach_nodes = false` keeps the projects' pods from opening connections to the worker subnet (the kubelet, the node figures, node ports). It takes effect with the next `cluster init` that installs the server with the vars file. Look first for a project that reaches something of yours there.
+
 **Adding the pool to a running cluster.** Set the `apps_*` variables, `terraform apply`, then `cluster init` with the vars file right away — the file now names the apps pool as the one the autoscaler manages, and the controller adds the selector to every app; the rolling update moves the processes as the autoscaler adds nodes for them, old instances serving until the new ones are ready. Do not leave a long gap between the two commands: until `cluster init` runs, the autoscaler still manages the platform pool and, ten minutes after the new node gives it room, would drain one of the old nodes. Once the apps have moved, lower `node_count` to what the platform and the databases need.
 
 In the autoscaler's log, `node pool not found for instance` for a platform node is expected: it only knows the apps pool.

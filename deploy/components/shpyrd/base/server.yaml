@@ -115,6 +115,8 @@ spec:
               value: "${SHPYRD_EXTENSIONS}"
             - name: SHPYRD_POD_CIDR
               value: "${SHPYRD_POD_CIDR}"
+            - name: SHPYRD_PROJECT_BLOCKED_CIDRS
+              value: "${SHPYRD_PROJECT_BLOCKED_CIDRS}"
             # "true" only when the external controller expects a PROXY
             # header (the effective value, not the request).
             - name: SHPYRD_PROXY_PROTOCOL

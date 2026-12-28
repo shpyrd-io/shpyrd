@@ -718,6 +718,7 @@ func newAppReconciler(p appReconcilerParts) *controller.AppReconciler {
 			BuildKitImage:           os.Getenv("SHPYRD_BUILDKIT_IMAGE"),
 			BuildPushImage:          os.Getenv(install.VarBuildPushImage),
 			PodCIDR:                 os.Getenv("SHPYRD_POD_CIDR"),
+			BlockedCIDRs:            install.BlockedCIDRs(os.Getenv(install.VarBlockedCIDRs)),
 			RegistrySecret:          os.Getenv("SHPYRD_REGISTRY_SECRET"),
 			RegistryInsecure:        registryInsecure(os.Getenv("SHPYRD_REGISTRY_INSECURE"), os.Getenv("SHPYRD_REGISTRY_HOST")),
 			CABundle:                envOr("SHPYRD_CA_BUNDLE", "shpyrd-ca-bundle"),

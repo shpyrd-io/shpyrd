@@ -22,7 +22,8 @@ import (
 // CloudNativePG managing the project's databases); other projects are
 // refused. Egress may reach the project's pods, platform namespaces (DNS,
 // the registry) and the internet; when the pod CIDR is known, pods of other
-// projects are excluded from the internet rule too.
+// projects are excluded from the internet rule too, and so is any range the
+// operator names (shpyrd-spec-014).
 
 // IsolationPolicyName is the NetworkPolicy in every project namespace.
 const IsolationPolicyName = "shpyrd-isolation"
@@ -165,6 +166,7 @@ func (c Config) isolationPolicy() networkingv1.NetworkPolicySpec {
 	if c.PodCIDR != "" {
 		internet.IPBlock.Except = append(internet.IPBlock.Except, c.PodCIDR)
 	}
+	internet.IPBlock.Except = append(internet.IPBlock.Except, c.BlockedCIDRs...)
 	spec.Egress = []networkingv1.NetworkPolicyEgressRule{{To: []networkingv1.NetworkPolicyPeer{samePods, nonProject, internet}}}
 	return spec
 }
