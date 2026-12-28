@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -134,10 +136,12 @@ func TestAProjectsCredentialFollowsTheGate(t *testing.T) {
 	is("another registry", "platform")
 }
 
-// The credential for a registry used before stays while an image of the
-// project's is on it; no other goes along.
+// The credential for a registry used before stays with a project that had it
+// while a release of the project's is there; no other goes along.
 func TestAProjectKeepsOnlyTheRegistriesItsImagesAreOn(t *testing.T) {
 	k := newGateKit(t)
+	k.registry(t, 2, "registry")
+	k.reconcile(t)
 	k.registry(t, 2, "registry", "gate")
 	hosts := func() string {
 		t.Helper()
@@ -165,12 +169,78 @@ func TestAProjectKeepsOnlyTheRegistriesItsImagesAreOn(t *testing.T) {
 	if got := hosts(); got != gateHost {
 		t.Errorf("after its releases there are gone: %s", got)
 	}
+	// Whoever did not have it does not get it by naming an image there.
+	k.app.Spec.Image, k.app.Status.Image = "old.example.test/anything:x", "old.example.test/anything:x"
+	k.app.Status.Releases = []shpyrdv1.Release{{Number: 2, Image: "old.example.test/anything:x"}}
+	if got := hosts(); got != gateHost {
+		t.Errorf("by naming an image there: %s", got)
+	}
+}
+
+// The registry of the build cache is every project's, when it is another.
+func TestAProjectReachesTheRegistryOfTheBuildCache(t *testing.T) {
+	for _, cache := range []string{"unused.example.test", "unused.example.test/cache"} {
+		k := newGateKit(t)
+		k.r.Config.BuildCacheRegistry = cache
+		k.registry(t, 2, "registry", "gate")
+		k.reconcile(t)
+		sec := &corev1.Secret{}
+		if err := k.c.Get(t.Context(), types.NamespacedName{Namespace: k.app.Namespace, Name: "shpyrd-registry"}, sec); err != nil {
+			t.Fatal(err)
+		}
+		if got := string(sec.Data[corev1.DockerConfigJsonKey]); !strings.Contains(got, "unused.example.test") || strings.Contains(got, "old.example.test") {
+			t.Errorf("%s: registries = %s", cache, got)
+		}
+	}
+}
+
+// An app in maintenance, and one that waits for a resource, are given their
+// credential like any other: their instances start later.
+func TestAnAppThatIsHeldBackGetsItsCredential(t *testing.T) {
+	RegisterBinder("Postgres", fakeBinder{})
+	t.Cleanup(func() { delete(binders, "Postgres") })
+	for what, hold := range map[string]func(*shpyrdv1.App){
+		"maintenance": func(a *shpyrdv1.App) { a.Annotations = map[string]string{shpyrdv1.AnnotationMaintenance: "paused"} },
+		"a resource":  func(a *shpyrdv1.App) { a.Spec.Bindings = []shpyrdv1.Binding{{Kind: "Postgres", Name: "slow"}} },
+	} {
+		k := newGateKit(t)
+		k.registry(t, 2, "registry")
+		k.reconcile(t)
+		k.registry(t, 2, "registry", "gate")
+		hold(k.app)
+		rec, err := k.r.ownRecord(k.app)
+		if err != nil {
+			t.Fatal(err)
+		}
+		k.so.scope.Record = rec
+		refresh := time.Duration(0)
+		if _, err := k.r.reconcileApp(t.Context(), k.app, &refresh); err != nil {
+			t.Errorf("%s: %v", what, err)
+		}
+		if got := k.holds(t); !registrygate.IsProject(got) {
+			t.Errorf("%s: holds %q", what, got)
+		}
+	}
 }
 
 // Which repositories are the project's may not be known: it does not keep
 // the platform's credential, and does not lose its own.
 func TestAProjectWithoutKnownRepositoriesHasNotThePlatforms(t *testing.T) {
 	k := newGateKit(t)
+	k.registry(t, 2, "registry")
+	k.reconcile(t)
+	k.registry(t, 2, "registry", "gate")
+	// The next try may know: its instances go on pulling until then.
+	k.so.err = errors.New("the namespace changed meanwhile")
+	k.reconcile(t)
+	if got := k.holds(t); got != "platform" {
+		t.Errorf("before the next try: holds %q", got)
+	}
+	k.so.err = fmt.Errorf("read: %w", imagescope.ErrRecord)
+	k.reconcile(t)
+	if got := k.holds(t); got != "" {
+		t.Errorf("with a record nobody can read: holds %q", got)
+	}
 	k.registry(t, 2, "registry")
 	k.reconcile(t)
 	k.registry(t, 2, "registry", "gate")

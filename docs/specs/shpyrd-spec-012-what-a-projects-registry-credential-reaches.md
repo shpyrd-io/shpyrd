@@ -60,16 +60,29 @@ release. The platform's credential goes on working at the registry, so a
 build under way ends as it began. The operator then replaces the platform's
 credential, which projects had until then.
 
-The Secret keeps a credential for another registry only while an image of
-the project's is on it.
+An app in maintenance, or one that waits for a resource, is given its
+credential too.
+
+The Secret keeps a credential for a registry the platform used before only
+if the project had it already, and while a release of the project's is
+there. Naming an image of such a registry gives nobody its credential.
+
+A project whose repositories are not known just now keeps what it has until
+the next try. One whose record belongs to another project, or cannot be
+read, has no credential until the operator settles it.
 
 ## Limits
 
 - A registry the platform does not run (a cloud provider's) has no gate:
   every project has the credential the operator gave.
 - The credential of a project that is gone still opens the gate for its
-  repositories, which are given to no other project. Changing the key ends
-  it.
+  repositories. They are given again only to a project made in the same
+  workspace with the same name, which has the same credential. Changing the
+  key ends it.
+- An app that ran an image outside its project's repositories before this
+  rule goes on running. A new instance of it cannot pull that image.
+- When the gate is taken out, a project's credential stops working until its
+  Secret is written again, a moment later.
 
 ## Changing the key
 
@@ -79,7 +92,19 @@ the credentials of every key in the Secret; the platform makes them with
 two minutes, then make it `key` and the old one `previous`, and remove
 `previous` once every project's Secret is written.
 
-## An install from a development build
+## The image of the gate
 
-A development build of the CLI installs the released server image, which may
-not have the gate. It leaves the gate out unless the server image is named.
+The gate is a command of the server image, so it is installed only with an
+image that has it:
+
+| The server image | The gate |
+| ---------------- | -------- |
+| not named, and the CLI is a release | installed |
+| not named, and the CLI is a development build | left out: it installs the released server |
+| named: a release of shpyrd, as new as the CLI or newer | installed |
+| named: an older release, or a release named to a development build | left out |
+| named: any other image | installed; it has to be built from a version that has the gate |
+
+A cluster that has the gate keeps it, with the image it runs, when an
+install would leave it out for one of these reasons. Only
+`SHPYRD_REGISTRY_GATE=false` takes it out.

@@ -2,13 +2,21 @@ package install
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/fake"
+	ktesting "k8s.io/client-go/testing"
+
+	"github.com/shpyrd-io/shpyrd/pkg/kube"
 )
 
 // The gate is a command of the server image: it is left out when nobody
@@ -21,6 +29,11 @@ func TestTheGateNeedsAServerImageThatHasIt(t *testing.T) {
 		"a release":                    {map[string]string{VarVersion: "v1.9.0"}, "true"},
 		"a development build":          {map[string]string{VarVersion: "v1.9.0-4-gabcdef"}, "false"},
 		"a development build's server": {map[string]string{VarVersion: "dev", VarServerImage: "server:dev"}, "true"},
+		"this release's image":         {map[string]string{VarVersion: "v1.9.0", VarServerImage: ServerImageRepo + ":v1.9.0"}, "true"},
+		"a later release's":            {map[string]string{VarVersion: "v1.9.0", VarServerImage: ServerImageRepo + ":v1.10.0@sha256:0"}, "true"},
+		"an earlier release's":         {map[string]string{VarVersion: "v1.10.0", VarServerImage: ServerImageRepo + ":v1.9.0"}, "false"},
+		"a release's, by a dev build":  {map[string]string{VarVersion: "dev", VarServerImage: ServerImageRepo + ":v1.9.0"}, "false"},
+		"the operator's own":           {map[string]string{VarVersion: "v1.9.0", VarServerImage: "registry.example/server:v1.0.0"}, "true"},
 		"turned off":                   {map[string]string{VarVersion: "v1.9.0", VarRegistryGate: "false"}, "false"},
 		"another registry":             {map[string]string{VarVersion: "v1.9.0", VarRegistryIP: ""}, "false"},
 	} {
@@ -35,6 +48,76 @@ func TestTheGateNeedsAServerImageThatHasIt(t *testing.T) {
 		if got != tc.want {
 			t.Errorf("%s: %s = %q, want %q", what, VarRegistryGate, got, tc.want)
 		}
+	}
+}
+
+// A run that would leave the gate out for the lack of an image keeps the one
+// the cluster has, with its image; one told to leave it out does.
+func TestAGateIsNotTakenOutForTheLackOfAnImage(t *testing.T) {
+	gated := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "registry", Namespace: DefaultSystemNamespace}}
+	gated.Spec.Template.Spec.Containers = []corev1.Container{{Name: "registry", Image: "registry:3"}, {Name: "gate", Image: "server:live"}}
+	bare := gated.DeepCopy()
+	bare.Spec.Template.Spec.Containers = bare.Spec.Template.Spec.Containers[:1]
+	for what, tc := range map[string]struct {
+		vars  map[string]string
+		live  *appsv1.Deployment
+		image string // of the gate, "" = no gate
+	}{
+		"a gate":          {nil, gated, "server:live"},
+		"no gate":         {nil, bare, ""},
+		"no registry yet": {nil, nil, ""},
+		"told to":         {map[string]string{VarRegistryGate: "false"}, gated, ""},
+		"with an image":   {map[string]string{VarServerImage: "server:new"}, gated, "server:new"},
+	} {
+		vars := mergeVars(map[string]string{VarDomain: "example.test"}, tc.vars)
+		eng, err := New(nil, Options{Profile: "local", Version: "v1.9.0-4-gabcdef", Vars: vars, Reporter: &quiet{}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		cs := fake.NewClientset()
+		if tc.live != nil {
+			cs = fake.NewClientset(tc.live)
+		}
+		eng.kube = &kube.Client{Kube: cs}
+		if err := eng.keepRegistryGate(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		objs, err := eng.renderComponent(eng.components["registry"])
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := ""
+		for _, o := range objs {
+			if o.GetKind() != "Deployment" {
+				continue
+			}
+			containers, _, _ := unstructured.NestedSlice(o.Object, "spec", "template", "spec", "containers")
+			for _, c := range containers {
+				if c := c.(map[string]interface{}); c["name"] == "gate" {
+					got = c["image"].(string)
+				}
+			}
+		}
+		if got != tc.image {
+			t.Errorf("%s: the gate runs %q, want %q", what, got, tc.image)
+		}
+	}
+}
+
+// An install looks for the gate before it changes anything, and changes
+// nothing when it cannot tell.
+func TestAnInstallThatCannotReadTheRegistryStops(t *testing.T) {
+	eng, err := New(nil, Options{Profile: "local", Version: "dev", Vars: map[string]string{VarDomain: "example.test"}, Reporter: &quiet{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs := fake.NewClientset()
+	cs.PrependReactor("get", "deployments", func(ktesting.Action) (bool, runtime.Object, error) {
+		return true, nil, errors.New("no answer")
+	})
+	eng.kube = &kube.Client{Kube: cs}
+	if err := eng.Apply(t.Context()); err == nil || !strings.Contains(err.Error(), "read the registry: no answer") {
+		t.Errorf("Apply: %v", err)
 	}
 }
 

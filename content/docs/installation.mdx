@@ -219,7 +219,7 @@ Install the new CLI and run `shpyrd cluster init` again with the same context an
 - A release that changes what builds are made of (the buildpacks, the stack, the run image) makes kpack rebuild every buildpack app; the previous release keeps serving until the new image is ready, and a failed rebuild leaves it serving and marks the project so.
 - A release with a database migration migrates at the server's first start. Take a backup first (`shpyrd cluster backup`, or `pg_dump` against the `control-plane-db` pod). A backup carries the format of the server that made it: an older server refuses a newer backup instead of dropping what it does not know.
 - What a release changes is in its notes on the [release page](https://github.com/shpyrd-io/shpyrd/releases); read them before you upgrade across several versions.
-- The release that brings a registry credential per project gives each project its own by itself, without a new release of any app, once the `registry` component is applied. Until then every project had the platform's credential, so replace that one afterwards: write a new password to a file and run `shpyrd cluster init --only registry-credentials,registry --registry-user shpyrd --registry-token-file <file>`. For a minute or two after it the registry may refuse a pull or a push, which is retried; choose a moment without deploys. A registry of a cloud provider (`--registry-host`) has no such rule: there every project uses the credential you gave.
+- The release that brings a registry credential per project gives each project its own by itself, without a new release of any app, once the `registry` component is applied. Until then every project had the platform's credential, so replace that one afterwards: write a new password to a file and run `shpyrd cluster init --only registry-credentials,registry --registry-user shpyrd --registry-token-file <file>`. For a minute or two after it the registry may refuse a pull or a push. A pull is tried again by itself; a build that was pushing its image fails and has to be deployed again, so choose a moment without deploys. A server image of your own (`SHPYRD_SERVER_IMAGE` on another registry) has to be built from this release or a later one before this upgrade: the registry's pod runs it too. A registry of a cloud provider (`--registry-host`) has no such rule: there every project uses the credential you gave.
 - Re-applying every component (without `--only`) restarts ingress-nginx, which is a real interruption of a few seconds at the front door.
 
 ## Environment profiles
@@ -249,6 +249,8 @@ For GitOps tooling (Flux, Argo CD) the same embedded manifests can be rendered t
 ```shell
 shpyrd cluster export -o ./gitops --domain apps.example.test
 ```
+
+The Secrets `cluster init` generates are not in the files, and the pods that need one wait for it: the registry's, for example, for `registry-http-secret` and `registry-project-key`.
 
 ## Remove everything
 

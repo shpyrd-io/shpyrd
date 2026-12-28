@@ -14,7 +14,7 @@ spec:
             - containerPort: 5000
               $patch: delete
         - name: gate
-          image: ${SHPYRD_SERVER_IMAGE}
+          image: ${SHPYRD_REGISTRY_GATE_IMAGE}
           imagePullPolicy: IfNotPresent
           args: [registry-gate]
           env:

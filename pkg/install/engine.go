@@ -327,6 +327,9 @@ func (e *Engine) Apply(ctx context.Context) error {
 	if err := e.checkPools(ctx); err != nil {
 		return err
 	}
+	if err := e.keepRegistryGate(ctx); err != nil {
+		return err
+	}
 	if err := e.ensureNamespace(ctx, e.SystemNamespace()); err != nil {
 		return err
 	}

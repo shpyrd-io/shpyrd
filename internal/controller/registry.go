@@ -99,8 +99,8 @@ func (r *AppReconciler) reconcileRegistryCredentials(ctx context.Context, app *s
 		return err
 	}
 	data := src.Data
+	have := &corev1.Secret{}
 	if gate != gateAbsent {
-		have := &corev1.Secret{}
 		err := r.Get(ctx, types.NamespacedName{Namespace: app.Namespace, Name: r.Config.RegistrySecret}, have)
 		if err != nil && !apierrors.IsNotFound(err) {
 			return fmt.Errorf("read the project's registry credential: %w", err)
@@ -111,13 +111,14 @@ func (r *AppReconciler) reconcileRegistryCredentials(ctx context.Context, app *s
 		}
 		if so.err != nil {
 			// Which repositories are the project's is not known: it keeps a
-			// credential of its own, and not the platform's.
-			if exists && !r.holdsProjectCredential(have) {
+			// credential of its own. The platform's it keeps while the answer
+			// may come with the next try, and no longer.
+			if exists && !r.holdsProjectCredential(have) && (errors.Is(so.err, errScopeRecorded) || errors.Is(so.err, imagescope.ErrRecord)) {
 				return client.IgnoreNotFound(r.Delete(ctx, have))
 			}
 			return nil
 		}
-		if data, err = r.projectRegistryData(ctx, app, so.scope.Record, src); err != nil {
+		if data, err = r.projectRegistryData(ctx, app, so.scope.Record, src, have); err != nil {
 			return err
 		}
 	}
@@ -146,8 +147,10 @@ func (r *AppReconciler) holdsProjectCredential(sec *corev1.Secret) bool {
 
 // projectRegistryData is the docker configuration of one project: its own
 // credential for the platform's registry and, for a registry the platform
-// used before, the one kept for it, while an image of the project's is there.
-func (r *AppReconciler) projectRegistryData(ctx context.Context, app *shpyrdv1.App, rec imagescope.Record, src *corev1.Secret) (map[string][]byte, error) {
+// used before, the one kept for it: while a release of the project's is
+// there, and only to who had it already (have), so that naming an image of
+// such a registry gives nobody its credential.
+func (r *AppReconciler) projectRegistryData(ctx context.Context, app *shpyrdv1.App, rec imagescope.Record, src, have *corev1.Secret) (map[string][]byte, error) {
 	key := &corev1.Secret{}
 	if err := r.Get(ctx, types.NamespacedName{Namespace: r.Config.SystemNamespace, Name: install.RegistryProjectKeyName}, key); err != nil {
 		return nil, fmt.Errorf("read the key of the projects' registry credentials: %w", err)
@@ -156,19 +159,21 @@ func (r *AppReconciler) projectRegistryData(ctx context.Context, app *shpyrdv1.A
 	if err != nil {
 		return nil, err
 	}
-	var cfg struct {
+	var cfg, had struct {
 		Auths map[string]json.RawMessage `json:"auths"`
 	}
+	_ = json.Unmarshal(have.Data[corev1.DockerConfigJsonKey], &had) // none, or not to be read: nothing to keep
 	if err := json.Unmarshal(src.Data[corev1.DockerConfigJsonKey], &cfg); err != nil {
 		return nil, errors.New("the platform's registry credentials cannot be read")
 	}
-	images := []string{app.Spec.Image, app.Status.Image, r.Config.BuildCacheRegistry + "/"}
+	images := []string{app.Status.Image}
 	for _, rel := range app.Status.Releases {
 		images = append(images, rel.Image)
 	}
 	auths := map[string]any{}
 	for host, auth := range cfg.Auths {
-		if slices.ContainsFunc(images, func(image string) bool { return strings.HasPrefix(image, host+"/") }) {
+		_, kept := had.Auths[host]
+		if strings.HasPrefix(r.Config.BuildCacheRegistry+"/", host+"/") || kept && slices.ContainsFunc(images, func(image string) bool { return strings.HasPrefix(image, host+"/") }) {
 			auths[host] = auth
 		}
 	}
