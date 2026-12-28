@@ -37,6 +37,9 @@ const (
 	// builderPruneAgain is when a pass that has more to do, or that failed,
 	// runs again.
 	builderPruneAgain = time.Minute
+	// builderPruneMaintenance is when a pass that found the registry in
+	// maintenance is tried again.
+	builderPruneMaintenance = 10 * time.Minute
 	// builderPruneIdle is how long a repository is left alone once a pass
 	// has nothing more to remove.
 	builderPruneIdle = time.Hour
@@ -89,7 +92,9 @@ func (r *AppReconciler) pruneBuilderTags(ctx context.Context, app *shpyrdv1.App)
 		return 0
 	}
 	if r.registryInMaintenance(ctx) {
-		return 0 // a reconcile follows the maintenance on its own
+		// An idle project has no other reason to be asked again after it.
+		r.builderPrune.Store(repo, builderPruneState{next: now.Add(builderPruneMaintenance), again: true, cursor: state.cursor})
+		return builderPruneMaintenance
 	}
 
 	// What is in use, from the cluster. Nothing has been asked of the

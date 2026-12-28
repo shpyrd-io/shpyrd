@@ -564,6 +564,15 @@ func TestPruneSendsNoDelete(t *testing.T) { // C5
 			e := newPruneEnv(t, true)
 			e.oldTag(1, dg("other"))
 			tc.setup(e)
+			if tc.name == "registry in maintenance" {
+				// Nothing else asks an idle project again after it: this
+				// pass does, and so does the next reconcile before then.
+				for range 2 {
+					if d := e.r.pruneBuilderTags(context.Background(), e.app); d != builderPruneMaintenance {
+						t.Errorf("asked again in %v", d)
+					}
+				}
+			}
 			e.retries(3)
 			if d := e.reg.deletes(); len(d) != 0 {
 				t.Errorf("deletes sent: %v", d)
