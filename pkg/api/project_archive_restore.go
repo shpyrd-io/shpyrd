@@ -57,6 +57,13 @@ func (s *Server) restoreProjectArchive(c *gin.Context) {
 		abort(c, http.StatusBadRequest, err)
 		return
 	}
+	// A source the archive does not carry is judged as a deploy of it is.
+	if src := m.Spec.Source; m.SourceEntry == "" && src != nil && src.Blob != nil {
+		if err := s.vetBlob(src.Blob); err != nil {
+			abort(c, http.StatusBadRequest, err)
+			return
+		}
+	}
 	// An archive that moves the project to another GitHub repository: the
 	// same check as a deploy to it (RFC-0054).
 	linked, ok := s.archiveGitHubAccess(c, app, m)

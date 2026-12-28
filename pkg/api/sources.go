@@ -16,6 +16,8 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/minio/minio-go/v7"
+
+	shpyrdv1 "github.com/shpyrd-io/shpyrd/api/v1alpha1"
 	"github.com/shpyrd-io/shpyrd/internal/controller"
 	"github.com/shpyrd-io/shpyrd/pkg/objectstore"
 )
@@ -94,6 +96,26 @@ func (s *SourceStore) validURL(raw string) bool {
 	}
 	name := filepath.Base(u.Path)
 	return sourceName.MatchString(name) && s.validToken(name, u.Query().Get("token"))
+}
+
+// holds says blob is an archive of this store that its URL may read: the
+// digest alone names an archive, the capability in the URL opens it.
+func (s *SourceStore) holds(blob *shpyrdv1.BlobSource) bool {
+	u, err := url.Parse(blob.URL)
+	return err == nil && s.validURL(blob.URL) && filepath.Base(u.Path) == s.fileName(blob.SHA256)
+}
+
+// vetBlob judges a source a person or an archive names: one with this
+// store's address must open the archive it names. Other addresses are not
+// judged here.
+func (s *Server) vetBlob(blob *shpyrdv1.BlobSource) error {
+	if s.sources == nil || !s.sources.ownsURL(blob.URL) {
+		return nil
+	}
+	if !s.sources.validURL(blob.URL) || (blob.SHA256 != "" && !s.sources.holds(blob)) {
+		return errors.New("invalid source capability; upload the archive again")
+	}
+	return nil
 }
 
 // Put stores an archive and returns its identity. Duplicate uploads share
