@@ -28,14 +28,16 @@ value of the nodes' `shpyrd.io/pool` label.
 Buildpack builds, release commands and one-off runs stay on the apps pool:
 they run under the same restrictions as an instance.
 
-Nothing else is put on the build pool but what runs on every node.
+Nothing else runs on the build pool but the DaemonSets, one pod of each on
+every node. Its nodes carry the pool's label as a taint too
+(`shpyrd.io/pool=<pool>:NoSchedule`), and only a Dockerfile build tolerates
+it: a pod that asks for no pool in particular stays off them.
 
 ## What the installer refuses
 
-- A build pool on a cluster without an apps pool: apps would have no pool
-  of their own, and could land on the build nodes.
 - A build pool that is also the apps, platform or data pool.
-- A build pool with no node.
+- A build pool with no node, or with a node that has not the taint.
+- A size for the autoscaler with no node, or with more at least than at most.
 
 It refuses before it changes anything.
 
@@ -52,6 +54,6 @@ on any pool: a build that is moved is a build that failed.
 ## Limits
 
 - A build waits when the pool has no room, and the wait counts towards the
-  time a build may take.
+  time a build may take. A build stopped at that time says so.
 - Builds of different projects share the pool's nodes, one after another,
   and at the same time when a node has room for two.

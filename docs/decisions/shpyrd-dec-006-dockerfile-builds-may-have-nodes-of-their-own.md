@@ -20,19 +20,20 @@ governs: [internal/controller/dockerfile.go, pkg/install/pools.go]
 
 An operator may name a pool for Dockerfile builds alone. It is off unless
 named: a small install keeps one kind of node. A node selector places the
-builds. What keeps everything else away is that every other pod selects a
-pool of its own, so the installer asks for an apps pool too.
+builds, and a taint on the pool's nodes keeps everything else away. The
+installer refuses a pool whose nodes lack it.
 
 The Terraform for Oracle Cloud makes the pool with small machines, on which
-one build fits at a time.
+one build fits at a time. OKE sets no taint on a node pool, so each node's
+kubelet registers with it, as on the apps pool with the registry's.
 
 ## Alternatives considered
 
 - **Every build there.** Buildpack builds have an instance's restrictions,
   and are most of the builds: a larger pool for no gain.
-- **A taint on the build nodes.** Whoever has no toleration stays away
-  without a selector. The pools have none today, and OKE sets no taint on
-  a node pool. A second way to say the same thing.
+- **Selectors alone.** Most pods name a pool, but not all: short jobs of the
+  platform and of charts run wherever there is room, and the next one
+  written may forget to. The taint does not depend on them.
 - **A machine per build.** Nothing is shared at all, and each build waits
   minutes for its machine.
 - **A sandboxed runtime (gVisor, Kata).** It would keep builds apart on any

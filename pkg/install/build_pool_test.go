@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
@@ -13,26 +14,36 @@ import (
 func TestInitChecksTheBuildPool(t *testing.T) {
 	for what, tc := range map[string]struct {
 		apps, build, data string
+		min               string
 		only              []string
 		says              string // "" = accepted
 	}{
 		"none":                      {apps: "apps"},
 		"its own nodes":             {apps: "apps", build: "builds"},
-		"without an apps pool":      {build: "builds", says: VarAppsPool},
+		"without an apps pool":      {build: "builds"},
+		"nodes anyone runs on":      {apps: "apps", build: "open", says: "node o is of the build pool and takes any pod"},
+		"another taint":             {apps: "apps", build: "other", says: "node x is of the build pool"},
+		"a size upside down":        {apps: "apps", build: "builds", min: "4", says: "at most as many"},
 		"the apps pool":             {apps: "apps", build: "apps", says: "Dockerfile builds alone"},
 		"the platform pool":         {apps: "apps", build: "platform", says: "Dockerfile builds alone"},
 		"the data pool":             {apps: "apps", build: "data", data: "data", says: "Dockerfile builds alone"},
 		"no node":                   {apps: "apps", build: "elsewhere", says: "shpyrd.io/pool=elsewhere, where Dockerfile builds"},
 		"no node, server untouched": {apps: "apps", build: "elsewhere", only: []string{"registry"}},
 	} {
-		vars := map[string]string{VarDomain: "example.com", VarAppsPool: tc.apps, VarBuildPool: tc.build, VarDataPool: tc.data}
-		eng, _ := poolEngine(t, "oci", vars, node("a", "apps"), node("p", "platform"), node("d", "data"), node("b", "builds"))
+		vars := map[string]string{VarDomain: "example.com", VarAppsPool: tc.apps, VarBuildPool: tc.build, VarDataPool: tc.data, VarNodePoolID: "apps-id", VarBuildNodePoolID: "builds-id", VarBuildNodeMinCount: tc.min}
+		eng, _ := poolEngine(t, "oci", vars, node("a", "apps"), node("p", "platform"), node("d", "data"), kept(node("b", "builds"), "builds"), node("o", "open"), kept(node("x", "other"), "builds"))
 		eng.opts.Only = tc.only
 		err := eng.checkPools(context.Background())
 		if (err == nil) != (tc.says == "") || (err != nil && !strings.Contains(err.Error(), tc.says)) {
 			t.Errorf("%s: %v, want %q", what, err, tc.says)
 		}
 	}
+}
+
+// kept is a node that takes only the pods that name the pool.
+func kept(n *corev1.Node, pool string) *corev1.Node {
+	n.Spec.Taints = []corev1.Taint{{Key: PoolLabel, Value: pool, Effect: corev1.TaintEffectNoSchedule}}
+	return n
 }
 
 // The autoscaler sizes the apps pool alone, or the build pool too.

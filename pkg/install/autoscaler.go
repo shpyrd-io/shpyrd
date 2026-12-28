@@ -11,6 +11,16 @@ import (
 // autoscalerComponent is the cluster autoscaler's component and Deployment.
 const autoscalerComponent = "cluster-autoscaler"
 
+// buildPoolSize is the least and the most nodes of the build pool.
+func buildPoolSize(vars map[string]string) (low, high int, err error) {
+	low, errLow := strconv.Atoi(vars[VarBuildNodeMinCount])
+	high, errHigh := strconv.Atoi(vars[VarBuildNodeMaxCount])
+	if errLow != nil || errHigh != nil || low < 1 || high < low {
+		return 0, 0, fmt.Errorf("%s=%q and %s=%q: the build pool has at least one node, and at most as many as the second says", VarBuildNodeMinCount, vars[VarBuildNodeMinCount], VarBuildNodeMaxCount, vars[VarBuildNodeMaxCount])
+	}
+	return low, high, nil
+}
+
 // autoscaleBuildPool has the autoscaler size the build pool too
 // (shpyrd-spec-013): one more --nodes, next to the apps pool's. Nothing
 // changes without VarBuildNodePoolID.
@@ -19,10 +29,9 @@ func autoscaleBuildPool(objs []*unstructured.Unstructured, vars map[string]strin
 	if id == "" {
 		return nil
 	}
-	low, errLow := strconv.Atoi(vars[VarBuildNodeMinCount])
-	high, errHigh := strconv.Atoi(vars[VarBuildNodeMaxCount])
-	if errLow != nil || errHigh != nil || low < 1 || high < low {
-		return fmt.Errorf("%s=%q and %s=%q: the build pool has at least one node, and at most as many as the second says", VarBuildNodeMinCount, vars[VarBuildNodeMinCount], VarBuildNodeMaxCount, vars[VarBuildNodeMaxCount])
+	low, high, err := buildPoolSize(vars)
+	if err != nil {
+		return err
 	}
 	for _, o := range objs {
 		if o.GetKind() != "Deployment" || o.GetName() != autoscalerComponent {

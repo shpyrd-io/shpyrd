@@ -4,7 +4,9 @@ import (
 	"maps"
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/klog/v2"
 
 	shpyrdv1 "github.com/shpyrd-io/shpyrd/api/v1alpha1"
 	"github.com/shpyrd-io/shpyrd/pkg/gitauth"
@@ -30,6 +32,16 @@ func TestWhereABuildRuns(t *testing.T) {
 		if got := job.Spec.Template.Spec.NodeSelector; !maps.Equal(got, tc.dockerfile) {
 			t.Errorf("%s: a Dockerfile build selects %v, want %v", what, got, tc.dockerfile)
 		}
+		// The build pool's nodes take what tolerates them, and nothing else
+		// is let onto them.
+		taint := &corev1.Taint{Key: PoolLabel, Value: "builds", Effect: corev1.TaintEffectNoSchedule}
+		admitted := false
+		for _, tol := range job.Spec.Template.Spec.Tolerations {
+			admitted = admitted || tol.ToleratesTaint(klog.Background(), taint, false)
+		}
+		if n := len(job.Spec.Template.Spec.Tolerations); admitted != (tc.build != "") || n > 1 || n == 1 && !admitted {
+			t.Errorf("%s: a Dockerfile build tolerates %v", what, job.Spec.Template.Spec.Tolerations)
+		}
 		if got := job.Spec.Template.Annotations["cluster-autoscaler.kubernetes.io/safe-to-evict"]; got != "false" {
 			t.Errorf("%s: the autoscaler may take the build's node (%q)", what, got)
 		}
@@ -41,6 +53,9 @@ func TestWhereABuildRuns(t *testing.T) {
 		}
 		if got, _, _ := unstructured.NestedStringMap(img.Object, "spec", "build", "nodeSelector"); !maps.Equal(got, tc.buildpack) {
 			t.Errorf("%s: a buildpack build selects %v, want %v", what, got, tc.buildpack)
+		}
+		if got, found, _ := unstructured.NestedSlice(img.Object, "spec", "build", "tolerations"); found {
+			t.Errorf("%s: a buildpack build tolerates %v", what, got)
 		}
 	}
 }

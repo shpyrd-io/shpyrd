@@ -1140,6 +1140,16 @@ func (c Config) dockerfileNodeSelector() map[string]string {
 	return map[string]string{PoolLabel: c.BuildPool}
 }
 
+// dockerfileTolerations lets a Dockerfile build onto the build pool, whose
+// nodes carry the pool's label as a taint too: whatever else asks for no
+// pool in particular stays off them.
+func (c Config) dockerfileTolerations() []corev1.Toleration {
+	if c.BuildPool == "" {
+		return nil
+	}
+	return []corev1.Toleration{{Key: PoolLabel, Operator: corev1.TolerationOpEqual, Value: c.BuildPool, Effect: corev1.TaintEffectNoSchedule}}
+}
+
 // platformNodeSelector pins a pod to the platform pool, nil in single-pool mode.
 func (c Config) platformNodeSelector() map[string]string {
 	if c.PlatformPool == "" {

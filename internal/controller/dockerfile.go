@@ -293,7 +293,7 @@ func JobFailureMessage(j *batchv1.Job) string {
 const buildDeadline = 30 * time.Minute
 
 // buildDeadlineMessage is what a build stopped at the deadline says.
-var buildDeadlineMessage = fmt.Sprintf("The build did not finish within %d minutes and was stopped. Make it faster: fewer or lighter steps, a multi-stage Dockerfile. %s", int(buildDeadline.Minutes()), buildLogHint)
+var buildDeadlineMessage = fmt.Sprintf("The build did not finish within %d minutes, any wait for a machine included, and was stopped. Deploy again if it had to wait, or make it faster: fewer or lighter steps, a multi-stage Dockerfile. %s", int(buildDeadline.Minutes()), buildLogHint)
 
 // reconcileSupersededBuilds preserves completed outcomes and stops older pending
 // or active builds. Suspended Jobs retain their history without consuming quota.
@@ -577,6 +577,7 @@ func (c Config) desiredBuildJob(app *shpyrdv1.App, n int, key string, git gitaut
 					// The build talks to no API of the cluster.
 					AutomountServiceAccountToken: ptr.To(false),
 					NodeSelector:                 c.dockerfileNodeSelector(), // shpyrd-spec-013
+					Tolerations:                  c.dockerfileTolerations(),
 					// Outside the workspace's ceiling (#243), bounded by the
 					// limits below instead.
 					PriorityClassName: BuildPriorityClass,

@@ -59,12 +59,16 @@ locals {
 
 # Every node pool boots with node-cloud-init.sh.tftpl: grow the root
 # filesystem to the boot volume, then OKE's bootstrap (#45). The apps pool's
-# copy also hands the kubelet the registry-trust taint (#44, below). A change
+# copy also hands the kubelet the registry-trust taint (#44, below), and the
+# build pool's the taint that keeps everything but builds away. A change
 # applies to nodes created afterwards; existing nodes keep their first boot.
 locals {
   node_user_data = base64encode(templatefile("${path.module}/node-cloud-init.sh.tftpl", { kubelet_args = "" }))
   apps_user_data = base64encode(templatefile("${path.module}/node-cloud-init.sh.tftpl", {
     kubelet_args = var.registry_trust_taint ? "--kubelet-extra-args \"--register-with-taints=shpyrd.io/registry-trust=pending:NoSchedule\"" : ""
+  }))
+  builds_user_data = base64encode(templatefile("${path.module}/node-cloud-init.sh.tftpl", {
+    kubelet_args = "--kubelet-extra-args \"--register-with-taints=shpyrd.io/pool=builds:NoSchedule\""
   }))
 }
 
@@ -190,11 +194,11 @@ resource "oci_containerengine_node_pool" "apps" {
 }
 
 # The build pool (shpyrd-spec-013): Dockerfile builds and nothing else, away
-# from the machines that run apps. Enabled when builds_max_count > 0. Pods
-# reach it by its label alone, and every other pod asks for another pool.
-# The autoscaler owns the count between builds_min_count and
-# builds_max_count, as on the apps pool. No registry-trust taint: these
-# nodes pull no image of a project.
+# from the machines that run apps. Enabled when builds_max_count > 0. Its
+# nodes register with the pool's label as a taint too, which only a
+# Dockerfile build and the DaemonSets tolerate. The autoscaler owns the
+# count between builds_min_count and builds_max_count, as on the apps pool.
+# No registry-trust taint: these nodes pull no image of a project.
 resource "oci_containerengine_node_pool" "builds" {
   count = var.builds_max_count > 0 ? 1 : 0
 
@@ -204,7 +208,7 @@ resource "oci_containerengine_node_pool" "builds" {
   kubernetes_version = var.kubernetes_version
   node_shape         = var.node_shape
   ssh_public_key     = local.ssh_public_key
-  node_metadata      = { user_data = local.node_user_data }
+  node_metadata      = { user_data = local.builds_user_data }
 
   node_shape_config {
     ocpus         = var.builds_node_ocpus
@@ -243,7 +247,7 @@ resource "oci_containerengine_node_pool" "builds" {
     ignore_changes = [node_config_details[0].size]
     precondition {
       condition     = var.apps_max_count > 0
-      error_message = "The build pool needs an apps pool (apps_max_count > 0): without one apps run on any node, the build pool's included."
+      error_message = "The build pool needs an apps pool (apps_max_count > 0): the autoscaler that sizes it is set up with that one."
     }
     precondition {
       condition     = var.builds_max_count >= var.builds_min_count
