@@ -284,6 +284,30 @@ func TestRestoreServesABucketOnlyToWhoAdministersItsProject(t *testing.T) {
 	}
 }
 
+// A namespace whose App is gone has nobody who administers it but those who
+// administer every project.
+func TestRestoreOfABucketWithoutAnApp(t *testing.T) {
+	s, cr := bucketScopeServer(t)
+	if err := cr.Delete(t.Context(), &shpyrdv1.App{ObjectMeta: metav1.ObjectMeta{Namespace: "app-shop", Name: "shop"}}); err != nil {
+		t.Fatal(err)
+	}
+	archive := bucketArchive(t, archivedBucket{Name: "uploads", Logical: objectstore.LogicalBucketName("app-shop", "uploads")})
+	sid, csrf, _ := signInPerson(t, s, "ana@example.test", store.WorkspaceRoleMember)
+	for _, project := range []string{"copy", "shop"} {
+		if _, err := s.store.AddGrant(t.Context(), store.DefaultWorkspace, store.Grant{Project: project, Role: shpyrdv1.RoleAdmin, User: "ana@example.test"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.authz.Invalidate()
+	if rec := doCookie(t, s, "POST", "/api/project-archives/copy/restore", archive, sid, csrf); rec.Code != http.StatusConflict {
+		t.Fatalf("a project's admin: %d %s", rec.Code, rec.Body.String())
+	}
+	untouched(t, cr, "a project's admin")
+	if rec := do(t, s, "POST", "/api/project-archives/copy/restore", archive, true); rec.Code != http.StatusOK {
+		t.Errorf("the operator: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
 // A project's own bucket needs nobody else's: it is made again under its
 // own name, or kept when it is still there.
 func TestRestoreOfTheProjectsOwnBucketNeedsNoAlias(t *testing.T) {
