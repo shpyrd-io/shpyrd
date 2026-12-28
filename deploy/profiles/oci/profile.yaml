@@ -26,6 +26,9 @@ vars:
   SHPYRD_REGISTRY_IP: 10.96.0.50
   SHPYRD_REGISTRY_HOST: 10.96.0.50:5000
   SHPYRD_REGISTRY_INSECURE: "false"
+  # Whether each project's registry credential reaches its own images only
+  # (shpyrd-spec-012); decided from the server image unless set.
+  SHPYRD_REGISTRY_GATE: ""
   SHPYRD_REGISTRY_SECRET: shpyrd-registry
   SHPYRD_REGISTRY_SIZE: 50Gi        # OCI block volumes start at 50 GB
   SHPYRD_REGISTRY_GC: "0 4 * * 0"    # weekly garbage collection (cron, UTC; "off" disables)

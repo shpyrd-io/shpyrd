@@ -56,7 +56,8 @@ func NewRecord(workspaceKey, name string) Record {
 // Encode is the value of AnnotationRepositories.
 func (r Record) Encode() string { return r.Image + "," + r.Cache }
 
-var errRecord = errors.New("the repositories recorded for the project cannot be read")
+// ErrRecord is a record that does not read as one.
+var ErrRecord = errors.New("the repositories recorded for the project cannot be read")
 
 var pathPart = regexp.MustCompile(`^[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*$`)
 
@@ -77,7 +78,7 @@ func validPath(p string) bool {
 func Decode(v string) (Record, error) {
 	image, cache, ok := strings.Cut(v, ",")
 	if !ok || !validPath(image) || !validPath(cache) {
-		return Record{}, errRecord
+		return Record{}, ErrRecord
 	}
 	return Record{Image: image, Cache: cache}, nil
 }

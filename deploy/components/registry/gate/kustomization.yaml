@@ -1,0 +1,11 @@
+# The gate (shpyrd-spec-012): a container beside the registry that takes
+# every request and limits a project's credential to its own repositories.
+# The registry's configuration stays as it is; the two variables below move
+# it to an address only the pod reaches, so a rollback of the Deployment is
+# a rollback of the gate.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+resources:
+  - networkpolicy.yaml
+patches:
+  - path: deployment-patch.yaml

@@ -254,7 +254,7 @@ jobs:
       - name: Install the server built from this commit
         run: |
           make dev-load SERVER_IMAGE=shpyrd-server:ci CLUSTER=ci
-          ./bin/shpyrd cluster init --context kind-ci --only shpyrd --set SHPYRD_SERVER_IMAGE=shpyrd-server:ci --http-port 8080 --https-port 8443
+          ./bin/shpyrd cluster init --context kind-ci --only registry,shpyrd --set SHPYRD_SERVER_IMAGE=shpyrd-server:ci --http-port 8080 --https-port 8443
           ./bin/shpyrd cluster status --context kind-ci
       - name: Deploy a buildpacks project, a Dockerfile project and a workspace package
         if: matrix.suite == 'apps'
@@ -270,6 +270,37 @@ jobs:
           ./bin/shpyrd projects create monorepo --public --context kind-ci
           (cd examples/monorepo/apps/web && ../../../../bin/shpyrd deploy --project monorepo --context kind-ci)
           ./bin/shpyrd projects list --context kind-ci
+      - name: A project's registry credential reaches its own images only
+        if: matrix.suite == 'apps'
+        run: |
+          set -euo pipefail
+          k() { kubectl --context kind-ci "$@"; }
+          k -n shpyrd-system port-forward svc/registry 15443:5000 >/dev/null & PF=$!
+          trap 'kill $PF' EXIT
+          for i in $(seq 1 30); do curl -sk -o /dev/null https://127.0.0.1:15443/v2/ && break; sleep 1; done
+          ns() { k get ns -l "shpyrd.io/project=$1" -o jsonpath='{.items[0].metadata.name}'; }
+          credential() { k -n "$(ns "$1")" get secret shpyrd-registry -o jsonpath='{.data.\.dockerconfigjson}' | base64 -d | jq -r '.auths[] | .username + ":" + .password'; }
+          repository() { k -n "$(ns "$1")" get app -o jsonpath='{.items[0].status.image}' | sed -E 's#^[^/]+/##; s#[@].*$##; s#:[^/]*$##'; }
+          # The configuration is read from stdin: the credential is in no
+          # process's arguments.
+          tags() { printf 'user = "%s"\n' "$(credential "$1")" | curl -sk -K - -o /dev/null -w '%{http_code}' "https://127.0.0.1:15443/v2/$(repository "$2")/tags/list"; }
+          for p in hello-world api; do
+            credential "$p" | grep -q '^project\.' || { echo "::error::$p does not have a credential of its own"; exit 1; }
+          done
+          for want in "hello-world hello-world 200" "api api 200" "hello-world api 403" "api hello-world 403"; do
+            set -- $want
+            got=$(tags "$1" "$2")
+            echo "$1 asks for the images of $2: $got"
+            [ "$got" = "$3" ] || { echo "::error::expected $3"; exit 1; }
+          done
+          # Writing too.
+          upload() { printf 'user = "%s"\n' "$(credential "$1")" | curl -sk -K - -X POST -o /dev/null -w '%{http_code}' "https://127.0.0.1:15443/v2/$(repository "$2")/blobs/uploads/"; }
+          for want in "hello-world hello-world 202" "hello-world api 403"; do
+            set -- $want
+            got=$(upload "$1" "$2")
+            echo "$1 uploads to the images of $2: $got"
+            [ "$got" = "$3" ] || { echo "::error::expected $3"; exit 1; }
+          done
       - name: A project for the databases
         if: matrix.suite == 'databases'
         run: |

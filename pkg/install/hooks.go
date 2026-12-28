@@ -62,6 +62,7 @@ var hooks = map[string]Hook{
 	"control-plane-db-credentials": controlPlaneDBHook,
 	"registry-s3":                  registryS3Hook,
 	"registry-http-secret":         registryHTTPSecretHook,
+	"registry-project-key":         registryProjectKeyHook,
 	"autoscaler-credentials":       autoscalerCredentialsHook,
 	"image-pull-secret":            imagePullSecretHook,
 	"dns-credentials":              dnsCredentialsHook,
@@ -766,6 +767,25 @@ func registryHTTPSecretHook(ctx context.Context, e *Engine, c *Component) error 
 		return err
 	}
 	e.rep.Step(c.Name, "generated the registry's shared HTTP secret")
+	return nil
+}
+
+// registryProjectKeyHook generates the key of the projects' registry
+// credentials on first install and keeps it afterwards: another key would
+// end every credential at once.
+func registryProjectKeyHook(ctx context.Context, e *Engine, c *Component) error {
+	existing, err := e.kube.Kube.CoreV1().Secrets(c.Namespace).Get(ctx, RegistryProjectKeyName, metav1.GetOptions{})
+	if err == nil && len(existing.Data[RegistryProjectKey]) > 0 {
+		e.rep.Step(c.Name, "keeping the key of the projects' registry credentials")
+		return nil
+	}
+	if err != nil && !apierrors.IsNotFound(err) {
+		return fmt.Errorf("registry project key: %w", err)
+	}
+	if err := e.applyOpaqueSecret(ctx, c.Namespace, RegistryProjectKeyName, map[string]string{RegistryProjectKey: randomHex(32)}); err != nil {
+		return err
+	}
+	e.rep.Step(c.Name, "generated the key of the projects' registry credentials")
 	return nil
 }
 

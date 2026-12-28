@@ -1,0 +1,81 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: registry
+spec:
+  template:
+    spec:
+      containers:
+        - name: registry
+          env:
+            - name: REGISTRY_HTTP_ADDR
+              value: 127.0.0.1:5002
+          ports:
+            - containerPort: 5000
+              $patch: delete
+        - name: gate
+          image: ${SHPYRD_REGISTRY_GATE_IMAGE}
+          imagePullPolicy: IfNotPresent
+          args: [registry-gate]
+          env:
+            - name: SHPYRD_REGISTRY_GATE_LISTEN
+              value: ":5000"
+            - name: SHPYRD_REGISTRY_GATE_UPSTREAM
+              value: https://127.0.0.1:5002
+            - name: SHPYRD_REGISTRY_GATE_HOST
+              value: "${SHPYRD_REGISTRY_HOST}"
+            - name: SHPYRD_REGISTRY_GATE_TLS_DIR
+              value: /etc/registry/tls
+            - name: SHPYRD_REGISTRY_GATE_KEYS_DIR
+              value: /etc/registry/keys
+            - name: SHPYRD_REGISTRY_GATE_CREDENTIAL_DIR
+              value: /etc/registry/credential
+            - name: GOMEMLIMIT
+              value: 200MiB
+          ports:
+            - name: https
+              containerPort: 5000
+          # As generous as the registry's own: a slow answer is not a dead
+          # gate. It asks the registry, so a pod is ready when both serve.
+          readinessProbe:
+            httpGet:
+              path: /-/ready
+              port: https
+              scheme: HTTPS
+            periodSeconds: 5
+            timeoutSeconds: 5
+            failureThreshold: 6
+          livenessProbe:
+            tcpSocket:
+              port: https
+            periodSeconds: 20
+            timeoutSeconds: 10
+            failureThreshold: 6
+          resources:
+            requests:
+              cpu: 20m
+              memory: 32Mi
+            limits:
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: tls
+              mountPath: /etc/registry/tls
+              readOnly: true
+            - name: gate-keys
+              mountPath: /etc/registry/keys
+              readOnly: true
+            - name: gate-credential
+              mountPath: /etc/registry/credential
+              readOnly: true
+      volumes:
+        - name: gate-keys
+          secret:
+            secretName: registry-project-key
+        - name: gate-credential
+          secret:
+            secretName: shpyrd-registry

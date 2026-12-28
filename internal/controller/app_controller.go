@@ -196,6 +196,7 @@ func (r *AppReconciler) builder(mgr ctrl.Manager) *builder.Builder {
 		Owns(&batchv1.Job{}).
 		Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(r.secretToApps)).
 		Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(r.workspaceTLSToApps)).
+		Watches(&appsv1.Deployment{}, handler.EnqueueRequestsFromMapFunc(r.registryToApps), builder.WithPredicates(registryGateChanged)).
 		Watches(&corev1.ConfigMap{}, handler.EnqueueRequestsFromMapFunc(r.sizesToAllApps)).
 		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(runPodToApp), builder.WithPredicates(isRunPod)).
 		Watches(&shpyrdv1.Volume{}, handler.EnqueueRequestsFromMapFunc(r.volumeToApps)).
@@ -378,7 +379,15 @@ func (r *AppReconciler) reconcile(ctx context.Context, app *shpyrdv1.App) (outco
 // reconcileApp is reconcile; it sets gitRefresh once <app>-git is written.
 func (r *AppReconciler) reconcileApp(ctx context.Context, app *shpyrdv1.App, gitRefresh *time.Duration) (outcome, error) {
 	settleRollbackHold(app)
+	// The project's registry credential first: an app in maintenance, or
+	// one that waits for a resource, has instances to start later.
+	so := scopeOutcome{}
+	so.scope, so.err = r.imageScope(ctx, app)
+	credentialsErr := r.reconcileRegistryCredentials(ctx, app, so)
 	if maintenance(app) && app.Annotations[shpyrdv1.AnnotationMaintenance] != "starting" {
+		if credentialsErr != nil {
+			log.FromContext(ctx).Error(credentialsErr, "registry credential of an app in maintenance")
+		}
 		return r.reconcileMaintenance(ctx, app)
 	}
 	if !maintenance(app) {
@@ -386,11 +395,12 @@ func (r *AppReconciler) reconcileApp(ctx context.Context, app *shpyrdv1.App, git
 			return outcome{}, err
 		}
 	}
+	if credentialsErr != nil {
+		return outcome{}, credentialsErr
+	}
 	// 0. A requested rollback restores that release's config vars first, so
 	// the release recorded below carries both the build and the config.
 	var secret *corev1.Secret
-	so := scopeOutcome{}
-	so.scope, so.err = r.imageScope(ctx, app)
 	rollbackRefused := ""
 	if n, err := strconv.Atoi(app.Annotations[shpyrdv1.AnnotationRollbackTo]); err == nil && n > 0 {
 		if rel := app.ReleaseByNumber(n); rel != nil && r.onRegistry(rel.Image) && so.err != nil {
@@ -436,9 +446,6 @@ func (r *AppReconciler) reconcileApp(ctx context.Context, app *shpyrdv1.App, git
 	// Cluster-wide config vars arrive through a per-project mirror the
 	// processes read first (RFC-0016).
 	r.labelRunningInstances(ctx, app)
-	if err := r.reconcileRegistryCredentials(ctx, app); err != nil {
-		return outcome{}, err
-	}
 	gitBuild, err := r.reconcileGitCredentials(ctx, app)
 	if err != nil {
 		return outcome{}, err

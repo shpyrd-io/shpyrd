@@ -1,0 +1,13 @@
+# The gate runs the server image, which on this profile may be in a private
+# registry: the pod needs the pull secret the server has.
+resources:
+  - ../../../../components/registry/s3-gate
+patches:
+  - target:
+      kind: Deployment
+      name: registry
+    patch: |
+      - op: add
+        path: /spec/template/spec/imagePullSecrets
+        value:
+          - name: ocir-pull

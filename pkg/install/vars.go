@@ -61,11 +61,13 @@ const (
 	VarRegistryInsecure = "SHPYRD_REGISTRY_INSECURE" // "true" keeps the in-cluster registry on plain HTTP (escape hatch, RFC-0059)
 	VarRegistrySecret   = "SHPYRD_REGISTRY_SECRET"   // name of the registry credentials Secret ("" when the registry needs none)
 	// In-cluster registry (RFC-0059).
-	VarRegistryIP          = "SHPYRD_REGISTRY_IP"       // fixed ClusterIP of the in-cluster registry ("" with an external registry)
-	VarRegistrySize        = "SHPYRD_REGISTRY_SIZE"     // size of its volume claim (only when using filesystem storage)
-	VarRegistryBucket      = "SHPYRD_REGISTRY_BUCKET"   // OCI Object Storage bucket for registry blobs ("" = filesystem/PVC)
-	VarRegistryEndpoint    = "SHPYRD_REGISTRY_ENDPOINT" // S3-compatible endpoint for the registry bucket
-	VarRegistryRegion      = "SHPYRD_REGISTRY_REGION"   // region of the registry bucket
+	VarRegistryIP          = "SHPYRD_REGISTRY_IP"         // fixed ClusterIP of the in-cluster registry ("" with an external registry)
+	VarRegistryGate        = "SHPYRD_REGISTRY_GATE"       // "true" limits each project's registry credential to its own repositories (shpyrd-spec-012); derived unless set
+	VarRegistryGateImage   = "SHPYRD_REGISTRY_GATE_IMAGE" // the image that has it; the server's unless set
+	VarRegistrySize        = "SHPYRD_REGISTRY_SIZE"       // size of its volume claim (only when using filesystem storage)
+	VarRegistryBucket      = "SHPYRD_REGISTRY_BUCKET"     // OCI Object Storage bucket for registry blobs ("" = filesystem/PVC)
+	VarRegistryEndpoint    = "SHPYRD_REGISTRY_ENDPOINT"   // S3-compatible endpoint for the registry bucket
+	VarRegistryRegion      = "SHPYRD_REGISTRY_REGION"     // region of the registry bucket
 	VarGatewayBucket       = "SHPYRD_GATEWAY_BUCKET"
 	VarGatewayEndpoint     = "SHPYRD_GATEWAY_ENDPOINT"
 	VarGatewayRegion       = "SHPYRD_GATEWAY_REGION"
@@ -185,6 +187,14 @@ const RegistrySecretName = "shpyrd-registry"
 // RegistryHtpasswdSecretName holds the htpasswd file the in-cluster registry
 // authenticates against (key "htpasswd").
 const RegistryHtpasswdSecretName = "registry-htpasswd"
+
+// RegistryProjectKeyName holds the key the projects' registry credentials
+// are made with (shpyrd-spec-012), as RegistryProjectKey; written by the
+// registry-project-key hook, read by the controller and the gate.
+const (
+	RegistryProjectKeyName = "registry-project-key"
+	RegistryProjectKey     = "key"
+)
 
 // RegistryHTTPSecretName holds the secret every registry replica signs
 // upload state with (key "secret"): with two replicas behind one Service,
@@ -327,8 +337,14 @@ func derivedVars(vars map[string]string, exts []ExtensionComponent) map[string]s
 	if vars[VarFrontDoor] == FrontDoorCaddy {
 		out[VarForwardedHeaders] = "true"
 	}
+	if vars[VarRegistryGate] == "" {
+		out[VarRegistryGate] = strconv.FormatBool(vars[VarRegistryIP] != "" && (vars[VarRegistryGateImage] != "" || serverImageHasGate(vars)))
+	}
 	if vars[VarServerImage] == "" {
 		out[VarServerImage] = DefaultServerImage(vars[VarVersion])
+	}
+	if vars[VarRegistryGateImage] == "" {
+		out[VarRegistryGateImage] = firstNonEmptyString(vars[VarServerImage], out[VarServerImage])
 	}
 	// The applications the server serves come from an init container's
 	// image (RFC-0080): the server's own, which exports the ones built
