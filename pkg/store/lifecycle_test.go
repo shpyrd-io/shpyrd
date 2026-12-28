@@ -77,6 +77,17 @@ func TestWorkspaceLifecycle(t *testing.T) {
 			if err != nil || w.DeleteAfter == nil || !w.DeleteAfter.Equal(when) || w.DeleteReason != DeleteReasonDunning {
 				t.Fatalf("schedule = %v %q %v", w.DeleteAfter, w.DeleteReason, err)
 			}
+			// Cancelling the date leaves it suspended, for the same reason.
+			w, err = s.CancelWorkspaceDeletion(ctx, "acme")
+			if err != nil || w.DeleteAfter != nil || w.DeleteReason != "" || w.Status != WorkspaceSuspended || w.SuspendReason == "" || w.SuspendedAt == nil {
+				t.Fatalf("cancel = %+v %v", w, err)
+			}
+			if _, err := s.CancelWorkspaceDeletion(ctx, "nope"); !errors.Is(err, ErrNotFound) {
+				t.Errorf("cancel on no workspace = %v, want ErrNotFound", err)
+			}
+			if _, err = s.ScheduleWorkspaceDeletion(ctx, "acme", when, DeleteReasonDunning); err != nil {
+				t.Fatal(err)
+			}
 			// Activating cancels everything.
 			w, err = s.ActivateWorkspace(ctx, "acme")
 			if err != nil || w.Status != WorkspaceActive || w.SuspendedAt != nil || w.SuspendReason != "" || w.DeleteAfter != nil || w.DeleteReason != "" {

@@ -582,6 +582,9 @@ func (s *Server) deleteDomainClaim(c *gin.Context) {
 // methods decide who reaches it and its roles what they may do; the one
 // refusal is a person the operator suspended.
 func (s *Server) admitConsole(ctx context.Context, id ext.Identity) error {
+	if err := s.admitAccount(ctx, id); err != nil {
+		return err
+	}
 	if id.Email == "" || id.Provider == "token" || id.Provider == "kubeconfig" {
 		return nil
 	}
@@ -598,6 +601,9 @@ func (s *Server) admitConsole(ctx context.Context, id ext.Identity) error {
 }
 
 func (s *Server) admitSignIn(ctx context.Context, ws string, id ext.Identity) error {
+	if err := s.admitAccount(ctx, id); err != nil {
+		return err
+	}
 	if id.Email == "" || id.Provider == "token" || id.Provider == "kubeconfig" {
 		return nil
 	}
@@ -756,6 +762,10 @@ func (s *Server) updatePerson(c *gin.Context) {
 		}
 		if me.Subject == email && *req.Status == store.StatusSuspended {
 			abort(c, http.StatusBadRequest, errors.New("you cannot suspend yourself"))
+			return
+		}
+		if target.Blocked && *req.Status == store.StatusActive {
+			abort(c, http.StatusConflict, errAccountBlocked)
 			return
 		}
 		id, err := s.store.SetIdentityStatus(ctx, s.workspace(c), email, *req.Status)

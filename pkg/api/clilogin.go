@@ -275,6 +275,9 @@ func (s *Server) cliActivateDecide(c *gin.Context) {
 		abort(c, http.StatusForbidden, errors.New("no sign-in on this server"))
 		return
 	}
+	if sid := sessionIDOf(c); sid != "" {
+		s.rp.sessions.recheck(sid)
+	}
 	sess, found := s.rp.sessions.getIn(sessionIDOf(c), s.realmAt(c), s.workspaceID(c))
 	if !found {
 		next := "/cli/activate"
@@ -308,6 +311,13 @@ func (s *Server) cliActivateDecide(c *gin.Context) {
 		}
 		s.audit(c, "", "cli.login.denied", d.Name, "")
 		s.cliDonePage(c, http.StatusOK, "Sign-in refused", "The CLI was told no; nothing was changed.")
+		return
+	}
+	if suspended, err := s.suspendedNow(c, id.Subject); err != nil {
+		abort(c, http.StatusBadGateway, err)
+		return
+	} else if suspended {
+		s.cliDonePage(c, http.StatusForbidden, "Your access is suspended", "The CLI was not signed in.")
 		return
 	}
 	name := "CLI"

@@ -241,7 +241,8 @@ func (s *Server) appShell(c *gin.Context) {
 // process, and removes the instance when the session ends.
 func (s *Server) runShell(c *gin.Context, conn *websocket.Conn, namespace, pod string, t execTicket) {
 	w := &wsConn{c: conn}
-	ctx, cancel := context.WithCancel(c.Request.Context())
+	// A terminal ends with its person's access: ended says that was why.
+	ctx, ended, cancel := s.whileAdmitted(c, c.Request.Context())
 	defer cancel()
 	// A server shutdown does not cancel the request context: the connection
 	// is hijacked, and http.Server.Shutdown neither tracks nor waits for it.
@@ -291,6 +292,8 @@ func (s *Server) runShell(c *gin.Context, conn *websocket.Conn, namespace, pod s
 	if err != nil {
 		if signalled(stopping) {
 			err = errServerStopping
+		} else if ended() {
+			err = errAccessEnded
 		}
 		_ = w.control(shellControl{Type: "error", Message: err.Error()})
 		_ = w.close(websocket.CloseInternalServerErr, err.Error())
@@ -493,6 +496,9 @@ func (s *Server) runShell(c *gin.Context, conn *websocket.Conn, namespace, pod s
 		case signalled(stopping):
 			detail = "closed: server shutting down"
 			_ = w.control(shellControl{Type: "error", Message: errServerStopping.Error()})
+		case ended():
+			detail = "closed: the person's access ended"
+			_ = w.control(shellControl{Type: "error", Message: errAccessEnded.Error()})
 		}
 		_ = w.close(websocket.CloseNormalClosure, "closed")
 	case err != nil && w.broken.Load():

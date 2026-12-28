@@ -24,7 +24,7 @@ func (extra) CLI(ext.CLIGlobals) []*cobra.Command {
 // A binary built on the core gets shpyrd-ctl with its own commands added.
 func TestTheExtensionsCommandsJoinShpyrdCtl(t *testing.T) {
 	root := New(extra{})
-	for _, name := range []string{"cluster", "console-users", "workspace", "workspaces"} {
+	for _, name := range []string{"cluster", "console-users", "accounts", "workspace", "workspaces"} {
 		if c, _, err := root.Find([]string{name}); err != nil || c.Name() != name {
 			t.Errorf("%s: %v", name, err)
 		}

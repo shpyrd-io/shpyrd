@@ -339,6 +339,15 @@ func (s *Server) createToken(c *gin.Context) {
 		abort(c, http.StatusForbidden, fmt.Errorf("only a sign-in creates tokens: sign in to the dashboard (Workspace, API tokens) or use `shpyrd login` with the admin token"))
 		return
 	}
+	if c.GetBool(sessionAuthKey) {
+		// The token outlives the session: the store says whether it is open.
+		sid := sessionIDOf(c)
+		s.rp.sessions.recheck(sid)
+		if _, ok := s.rp.sessions.getIn(sid, s.realmAt(c), s.workspaceID(c)); !ok {
+			abort(c, http.StatusUnauthorized, errors.New("your session has ended: sign in again"))
+			return
+		}
+	}
 	// Validate roles are within the caller's own.
 	caller, _err2 := s.rolesOf(c)
 	if _err2 != nil {

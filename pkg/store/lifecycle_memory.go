@@ -70,6 +70,18 @@ func (m *Memory) ScheduleWorkspaceDeletion(_ context.Context, slug string, after
 	return &c, nil
 }
 
+func (m *Memory) CancelWorkspaceDeletion(_ context.Context, slug string) (*Workspace, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	w, err := m.wsLive(slug)
+	if err != nil {
+		return nil, err
+	}
+	w.DeleteAfter, w.DeleteReason, w.UpdatedAt = nil, "", m.now()
+	c := *w
+	return &c, nil
+}
+
 func (m *Memory) SetWorkspaceExpiry(_ context.Context, slug string, at *time.Time) (*Workspace, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

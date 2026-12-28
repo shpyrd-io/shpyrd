@@ -58,6 +58,10 @@ func (p *Postgres) ScheduleWorkspaceDeletion(ctx context.Context, slug string, a
 	return p.updateWorkspace(ctx, slug, `('`+WorkspaceSuspended+`')`, `delete_after = $2, delete_reason = $3`, after, reason)
 }
 
+func (p *Postgres) CancelWorkspaceDeletion(ctx context.Context, slug string) (*Workspace, error) {
+	return p.updateWorkspace(ctx, slug, liveStatuses, `delete_after = NULL, delete_reason = ''`)
+}
+
 func (p *Postgres) SetWorkspaceExpiry(ctx context.Context, slug string, at *time.Time) (*Workspace, error) {
 	return p.updateWorkspace(ctx, slug, liveStatuses, `expires_at = $2`, at)
 }

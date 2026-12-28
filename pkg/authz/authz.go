@@ -257,7 +257,7 @@ func (s *Snapshot) RolesFor(id ext.Identity) Roles {
 		return r
 	}
 	// A suspended person has nothing, bootstrap or not.
-	if id.Email != "" && s.Suspended[id.Subject] {
+	if s.Suspended[id.Subject] {
 		r.Suspended, r.Enforced = true, true
 		return r
 	}

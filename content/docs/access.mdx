@@ -118,6 +118,16 @@ A workspace enforces roles from the start: someone who signs in with no role and
 
 **Suspend** on Workspace › People (or `shpyrd people suspend <email>`) switches a person off at once: no role anywhere, no app opens, sign-in refused — until **Let back in** (`shpyrd people reactivate`). Removing them from the identity provider does the same at the session's end; suspension is for right now. `shpyrd people forget` removes the sign-in record; the role and grants stay.
 
+### Blocking someone across the platform
+
+Suspending is one workspace's decision. The platform's operator can **block** a person everywhere, in the console under **Blocked accounts** or with `shpyrd-ctl accounts block <email> --reason <why>`. The block follows the account at the identity provider, not the email, and holds in every workspace and at the console:
+
+- what they have open ends within about 15 seconds, open terminals and followed logs included, and the apps that ask for a sign-in within about 25;
+- their sessions, API tokens, CLI credentials and assistant connections are deleted;
+- no sign-in is accepted until the operator unblocks them. A workspace's own administrators cannot.
+
+The workspaces they are in keep running, for everyone else too. After an unblock they sign in again with the roles they had, and create new tokens.
+
 ## Email
 
 Invitations carry their link by email once the platform has a sender. Self-hosted: on a cluster you run yourself, enable the `mail` extension and point it at your SMTP server (STARTTLS by default; `--tls` for port 465):

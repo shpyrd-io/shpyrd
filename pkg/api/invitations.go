@@ -264,10 +264,16 @@ func (s *Server) invite(c *gin.Context, ws *store.Workspace, email, role, team s
 // workspace's door answers). The platform is the inviter: the audit entry
 // and the email say so.
 func (s *Server) inviteBackgroundHook(ctx context.Context, wsSlug, email, role string) (*ext.InviteOutcome, error) {
+	return s.inviteHook(s.platformContext(ctx, "/api/workspaces/"+wsSlug+"/invitations"), wsSlug, email, role)
+}
+
+// platformContext is a request the platform makes by itself: what it does
+// is audited as the platform's.
+func (s *Server) platformContext(ctx context.Context, path string) *gin.Context {
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
-	c.Request = httptest.NewRequest(http.MethodPost, "/api/workspaces/"+wsSlug+"/invitations", nil).WithContext(ctx)
+	c.Request = httptest.NewRequest(http.MethodPost, path, nil).WithContext(ctx)
 	ext.SetIdentity(c, ext.Identity{Subject: "platform", Name: "the platform", Provider: "system"})
-	return s.inviteHook(c, wsSlug, email, role)
+	return c
 }
 
 // inviteHook is ext.Deps.Invite: extensions that create workspaces bring

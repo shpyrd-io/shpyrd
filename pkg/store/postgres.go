@@ -731,20 +731,12 @@ func (p *Postgres) TouchIdentity(ctx context.Context, ws string, id Identity) (*
 	if id.Subject == "" {
 		conflict = "(workspace_id, realm, email) WHERE subject = ''"
 	}
-	var out Identity
-	var raw []byte
-	err = p.pool.QueryRow(ctx, `INSERT INTO identities (id, workspace_id, realm, email, name, provider, groups, issuer, subject, connector)
+	return scanIdentity(p.pool.QueryRow(ctx, `INSERT INTO identities (id, workspace_id, realm, email, name, provider, groups, issuer, subject, connector)
  VALUES ($1,$2,$3,$4,$5,$6,COALESCE($7::jsonb,'[]'::jsonb),$8,$9,$10)
  ON CONFLICT `+conflict+` DO UPDATE SET email = EXCLUDED.email,
  name = CASE WHEN EXCLUDED.name <> '' THEN EXCLUDED.name ELSE identities.name END, provider = CASE WHEN EXCLUDED.provider <> '' THEN EXCLUDED.provider ELSE identities.provider END, groups = COALESCE($7::jsonb,identities.groups), last_seen_at = now()
- RETURNING id, workspace_id, realm, email, name, provider, groups, status, first_seen_at, last_seen_at, issuer, subject, connector`,
-		firstID(id.ID), wsID, realm, normEmail(id.Email), id.Name, id.Provider, groups, id.Issuer, id.Subject, id.Connector).
-		Scan(&out.ID, &out.WorkspaceID, &out.Realm, &out.Email, &out.Name, &out.Provider, &raw, &out.Status, &out.FirstSeenAt, &out.LastSeenAt, &out.Issuer, &out.Subject, &out.Connector)
-	if err != nil {
-		return nil, err
-	}
-	_ = json.Unmarshal(raw, &out.Groups)
-	return &out, nil
+ RETURNING `+identityColumns,
+		firstID(id.ID), wsID, realm, normEmail(id.Email), id.Name, id.Provider, groups, id.Issuer, id.Subject, id.Connector))
 }
 
 func (p *Postgres) ListIdentities(ctx context.Context, ws string) ([]Identity, error) {
@@ -752,22 +744,7 @@ func (p *Postgres) ListIdentities(ctx context.Context, ws string) ([]Identity, e
 	if err != nil {
 		return nil, err
 	}
-	rows, err := p.pool.Query(ctx, `SELECT id, workspace_id, realm, email, name, provider, groups, status, first_seen_at, last_seen_at, issuer, subject, connector FROM identities WHERE workspace_id = $1 ORDER BY email`, wsID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []Identity
-	for rows.Next() {
-		var it Identity
-		var groupsRaw []byte
-		if err := rows.Scan(&it.ID, &it.WorkspaceID, &it.Realm, &it.Email, &it.Name, &it.Provider, &groupsRaw, &it.Status, &it.FirstSeenAt, &it.LastSeenAt, &it.Issuer, &it.Subject, &it.Connector); err != nil {
-			return nil, err
-		}
-		_ = json.Unmarshal(groupsRaw, &it.Groups)
-		out = append(out, it)
-	}
-	return out, rows.Err()
+	return p.identities(ctx, `workspace_id = $1`, wsID)
 }
 
 func (p *Postgres) GetIdentity(ctx context.Context, ws, key string) (*Identity, error) {
@@ -788,19 +765,7 @@ func (p *Postgres) SetIdentityStatus(ctx context.Context, ws, email, status stri
 	if err != nil {
 		return nil, err
 	}
-	var out Identity
-	var groupsRaw []byte
-	err = p.pool.QueryRow(ctx, `UPDATE identities SET status = $3 WHERE workspace_id = $1 AND id::text = $2
-		RETURNING id, workspace_id, realm, email, name, provider, groups, status, first_seen_at, last_seen_at, issuer, subject, connector`, wsID, strings.ToLower(email), status).
-		Scan(&out.ID, &out.WorkspaceID, &out.Realm, &out.Email, &out.Name, &out.Provider, &groupsRaw, &out.Status, &out.FirstSeenAt, &out.LastSeenAt, &out.Issuer, &out.Subject, &out.Connector)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, ErrNotFound
-	}
-	if err != nil {
-		return nil, err
-	}
-	_ = json.Unmarshal(groupsRaw, &out.Groups)
-	return &out, nil
+	return scanIdentity(p.pool.QueryRow(ctx, `UPDATE identities SET status = $3 WHERE workspace_id = $1 AND id::text = $2 RETURNING `+identityColumns, wsID, strings.ToLower(email), status))
 }
 
 func (p *Postgres) DeleteIdentity(ctx context.Context, ws, email string) error {
@@ -1342,6 +1307,7 @@ func (p *Postgres) MembershipsOf(ctx context.Context, issuer, connector, subject
 	rows, err := p.pool.Query(ctx, `SELECT m.id, m.workspace_id, m.email, m.role, m.created_at, m.updated_at, m.principal_id
  FROM memberships m JOIN identities i ON i.id::text = m.principal_id AND i.workspace_id = m.workspace_id
  WHERE i.realm = 'workspace' AND i.status = 'active' AND i.issuer = $1 AND i.connector = $2 AND i.subject = $3
+ AND NOT EXISTS (SELECT 1 FROM account_blocks b WHERE b.issuer = $1 AND b.connector = $2 AND b.subject = $3)
  ORDER BY m.created_at, m.id`, issuer, connector, subject)
 	if err != nil {
 		return nil, err
