@@ -58,7 +58,8 @@ type AccountBlocks interface {
 	// ListAccountBlocks lists the blocks, newest first.
 	ListAccountBlocks(ctx context.Context) ([]AccountBlock, error)
 	// FindIdentities lists the identities, in every workspace and at the
-	// console, with this email or this subject.
+	// console, of the accounts with this subject, or with this email in any
+	// of them.
 	FindIdentities(ctx context.Context, key string) ([]Identity, error)
 }
 
@@ -201,7 +202,7 @@ func (p *Postgres) FindIdentities(ctx context.Context, key string) ([]Identity, 
 	if key == "" {
 		return nil, nil
 	}
-	return p.identities(ctx, `email = $1 OR subject = $2`, normEmail(key), key)
+	return p.identities(ctx, `email = $1 OR subject = $2 OR (subject <> '' AND (issuer, connector, subject) IN (SELECT issuer, connector, subject FROM identities WHERE email = $1))`, normEmail(key), key)
 }
 
 // ---- memory --------------------------------------------------------------------
@@ -299,9 +300,15 @@ func (m *Memory) FindIdentities(_ context.Context, key string) ([]Identity, erro
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	accounts := map[Account]bool{}
+	for _, it := range m.identities {
+		if it.Email == normEmail(key) && it.Subject != "" {
+			accounts[AccountOf(it)] = true
+		}
+	}
 	var out []Identity
 	for _, it := range m.identities {
-		if it.Email == normEmail(key) || it.Subject == key {
+		if it.Email == normEmail(key) || it.Subject == key || accounts[AccountOf(it)] {
 			out = append(out, m.seen(it))
 		}
 	}

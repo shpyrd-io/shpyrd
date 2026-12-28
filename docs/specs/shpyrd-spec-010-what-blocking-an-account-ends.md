@@ -32,6 +32,12 @@ one email are two accounts, and so are two connectors with one subject.
   whether its person is still admitted, and ends when they are not. The
   answer may be 5 seconds old. This holds for a person a workspace suspends
   or removes too.
+- An app behind the platform's sign-in refuses the next request within about
+  25 seconds: the ingress keeps an answer for 20. A WebSocket an app already
+  has open stays open, because the platform is asked only when it begins.
+- A credential that outlives a session (an API token, a CLI sign-in, an
+  assistant connection) is made only after asking the store whether the
+  session is still open, so a session a block ended makes none.
 - A server that did not make the block applies it when it next reads the
   workspace's people, within 5 seconds.
 - When the database does not answer, a sign-in is refused, and what is
@@ -48,7 +54,8 @@ workspace's administrators do not lift a block: letting the person back in
 answers 409. A block needs a reason when a person makes it.
 
 Before confirming, the operator sees the workspaces the account is in, and
-which of them have no other owner.
+which of them have no other owner. An account is found by any email it has
+in any workspace, and shown with all its workspaces.
 
 ## Unblocking
 
@@ -56,12 +63,19 @@ The person may sign in again, with the roles they had. Nothing the block
 deleted comes back, and a session opened while the block was being made is
 deleted too. A suspension a workspace made is its own and stays.
 
-A workspace's backup records a blocked person as suspended. Restored after
+## Backup
+
+The platform's backup lists the blocks (`cluster/account-blocks.json`), of no
+workspace. A restore makes them again before anything else, with who had
+made each one; an account blocked meanwhile keeps its block.
+
+A workspace's dump records a blocked person as suspended. Restored after
 an unblock, it leaves them suspended there until an administrator lets them
 back in.
 
 ## Audit
 
 `account.block` and `account.unblock`, once each, with who did it, the
-account and the reason. Blocking a blocked account records nothing and keeps
+account and the reason. An unblock without a reason of its own records the
+reason of the block it lifts. Blocking a blocked account records nothing and keeps
 the first block.

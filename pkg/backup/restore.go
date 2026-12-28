@@ -44,6 +44,9 @@ type Restorer struct {
 	// skips teams and grants. restoreDeleted says the workspace is to come
 	// back although the cluster holds its tombstone (#274).
 	ImportStore func(ctx context.Context, workspace string, dump *store.Dump, overwrite, restoreDeleted bool) error
+	// BlockAccount blocks an account again (POST
+	// /api/cluster/account-blocks); nil skips them.
+	BlockAccount func(ctx context.Context, b store.AccountBlock) error
 	// RestoreDeleted names workspaces to bring back on purpose although
 	// they were deleted (#274): by the archive's own tombstones, or by the
 	// cluster's. Any other deleted workspace is skipped and said so.
@@ -166,17 +169,45 @@ func (r *Restorer) restoreSystem(ctx context.Context, res *Result) error {
 		}
 	}
 	for _, path := range r.Archive.Paths("cluster/") {
-		if path == "cluster/store.json" || path == "cluster/teams.yaml" || path == "cluster/projectmembers.yaml" || strings.HasPrefix(path, "cluster/workspaces/") {
+		if path == "cluster/store.json" || path == AccountBlocksPath || path == "cluster/teams.yaml" || path == "cluster/projectmembers.yaml" || strings.HasPrefix(path, "cluster/workspaces/") {
 			continue // the store, below
 		}
 		if err := r.applyFile(ctx, path, true, res); err != nil {
 			return err
 		}
 	}
+	// First of all: nobody blocked gets in while the rest comes back.
+	if err := r.restoreAccountBlocks(ctx, res); err != nil {
+		return err
+	}
 	if err := r.restoreStore(ctx, res); err != nil {
 		return err
 	}
 	return r.restoreWorkspaces(ctx, res)
+}
+
+// restoreAccountBlocks blocks again the accounts that were blocked when the
+// archive was made. One already blocked keeps its block.
+func (r *Restorer) restoreAccountBlocks(ctx context.Context, res *Result) error {
+	raw, ok := r.Archive.Files[AccountBlocksPath]
+	if !ok || r.BlockAccount == nil {
+		return nil
+	}
+	var blocks []store.AccountBlock
+	if err := json.Unmarshal(raw, &blocks); err != nil {
+		return fmt.Errorf("%s: %w", AccountBlocksPath, err)
+	}
+	for _, b := range blocks {
+		if b.Reason == "" {
+			b.Reason = "restored from a backup"
+		}
+		if err := r.BlockAccount(ctx, b); err != nil {
+			return fmt.Errorf("block account %s: %w", b.Subject, err)
+		}
+		res.Created++
+	}
+	r.Log("  %d account blocks restored", len(blocks))
+	return nil
 }
 
 // restoreWorkspaces puts back every explicit workspace's dump

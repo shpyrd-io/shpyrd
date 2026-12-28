@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gin-gonic/gin"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/tools/remotecommand"
@@ -170,8 +171,8 @@ func TestABlockedAccountHasNoWayIn(t *testing.T) {
 	if err := s.admitSignIn(ctx, store.DefaultWorkspace, who); err != nil {
 		t.Errorf("sign-in after the unblock: %v", err)
 	}
-	if got := codes(anas); got[1] != http.StatusUnauthorized || got[2] != http.StatusUnauthorized {
-		t.Errorf("old tokens after the unblock: %v", got)
+	if got := codes(anas); got != [3]int{401, 401, 401} {
+		t.Errorf("old session and tokens after the unblock: %v", got)
 	}
 	if got := codes(enter(ana)); got != in {
 		t.Errorf("signed in again: %v", got)
@@ -180,7 +181,7 @@ func TestABlockedAccountHasNoWayIn(t *testing.T) {
 	if got := clusterAudits(t, s, "account.block"); len(got) != 1 || got[0] != "admin token|"+target+"|abuse" {
 		t.Errorf("audit of the block: %q", got)
 	}
-	if got := clusterAudits(t, s, "account.unblock"); len(got) != 1 || got[0] != "admin token|"+target+"|" {
+	if got := clusterAudits(t, s, "account.unblock"); len(got) != 1 || got[0] != "admin token|"+target+"|had been blocked for: abuse" {
 		t.Errorf("audit of the unblock: %q", got)
 	}
 }
@@ -206,6 +207,101 @@ func TestABlockReachesTheOtherReplicas(t *testing.T) {
 		t.Errorf("at the other replica: %d %s", rec.Code, rec.Body)
 	}
 	if got := clusterAudits(t, s, "account.block"); len(got) != 1 || !strings.HasPrefix(got[0], "the platform|") {
+		t.Errorf("audit: %q", got)
+	}
+}
+
+// What a session grants outlives it, so a replica that still remembers a
+// session the block ended grants nothing with it, not even after the block
+// is lifted.
+func TestAnEndedSessionMakesNoCredential(t *testing.T) {
+	s, cr := newTestServer(t, nil, nil)
+	other, _ := newTestServerOn(t, s.store, cr, nil, s.kube)
+	const ana = "ana@example.test"
+	if _, err := s.store.PutMembership(t.Context(), store.DefaultWorkspace, ana, store.WorkspaceRoleOwner); err != nil {
+		t.Fatal(err)
+	}
+	for what, grant := range map[string]func(sid, csrf string) (made bool, detail string){
+		"an API token": func(sid, csrf string) (bool, string) {
+			rec := doCookie(t, other, "POST", "/api/tokens", `{"name":"late","platformRole":"platform-admin"}`, sid, csrf)
+			return rec.Code != http.StatusUnauthorized, rec.Body.String()
+		},
+		"a CLI sign-in": func(sid, csrf string) (bool, string) {
+			_, user := startDevice(t, other)
+			rec := activate(t, other, sid, map[string]string{"csrf": csrf, "code": user, "decision": "allow"})
+			return rec.Code != http.StatusFound, rec.Body.String()
+		},
+		"an answer to an extension's form": func(sid, _ string) (bool, string) {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest("POST", "/oauth/authorize", nil)
+			c.Request.AddCookie(&http.Cookie{Name: sessionCookie, Value: sid})
+			_, _, ok := (&host{s: other}).Session(c)
+			return ok, "a session"
+		},
+	} {
+		sid, csrf := signIn(t, other, ext.Identity{Email: ana, Provider: "local"})
+		if rec := doCookie(t, other, "GET", "/api/projects", "", sid, csrf); rec.Code != http.StatusOK {
+			t.Fatalf("before: %d %s", rec.Code, rec.Body)
+		}
+		if _, _, err := s.deps().BlockAccount(t.Context(), store.AccountBlock{Account: fixtureAccount(ana), Reason: "x"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.deps().UnblockAccount(t.Context(), fixtureAccount(ana), ""); err != nil {
+			t.Fatal(err)
+		}
+		if made, detail := grant(sid, csrf); made {
+			t.Errorf("%s: %s", what, detail)
+		}
+	}
+	if list, err := s.store.ListTokens(t.Context(), store.DefaultWorkspace, ""); err != nil || len(list) != 0 {
+		t.Errorf("tokens: %+v %v", list, err)
+	}
+}
+
+// A person their workspace suspended does not finish a CLI sign-in with the
+// session they had, and an extension opens no session for a blocked account.
+func TestASuspendedPersonSignsNoCLIIn(t *testing.T) {
+	s, _ := newTestServer(t, nil, nil)
+	const ana = "ana@example.test"
+	for _, email := range []string{ana, "bia@example.test"} {
+		if _, err := s.store.PutMembership(t.Context(), store.DefaultWorkspace, email, store.WorkspaceRoleOwner); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sid, csrf := signIn(t, s, ext.Identity{Email: ana, Provider: "local"})
+	bsid, bcsrf := signIn(t, s, ext.Identity{Email: "bia@example.test", Provider: "local"})
+	_, user := startDevice(t, s)
+	if rec := doCookie(t, s, "PATCH", "/api/workspace/people/"+ana, `{"status":"suspended"}`, bsid, bcsrf); rec.Code >= 300 {
+		t.Fatalf("suspend: %d %s", rec.Code, rec.Body)
+	}
+	if rec := activate(t, s, sid, map[string]string{"csrf": csrf, "code": user, "decision": "allow"}); rec.Code == http.StatusOK {
+		t.Errorf("CLI sign-in: %d %s", rec.Code, rec.Body)
+	}
+	if list, err := s.store.ListTokens(t.Context(), store.DefaultWorkspace, ""); err != nil || len(list) != 0 {
+		t.Errorf("tokens: %+v %v", list, err)
+	}
+
+	who := ext.Identity{Issuer: "https://fixtures.test", ExternalSubject: ana, Subject: ana, Email: ana, Provider: "local"}
+	if _, _, err := (&host{s: s}).OpenSession(t.Context(), store.RealmWorkspace, store.DefaultWorkspace, who); err != nil {
+		t.Errorf("a session before the block: %v", err)
+	}
+	if _, _, err := s.deps().BlockAccount(t.Context(), store.AccountBlock{Account: fixtureAccount(ana), Reason: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := (&host{s: s}).OpenSession(t.Context(), store.RealmWorkspace, store.DefaultWorkspace, who); err != errAccountBlocked {
+		t.Errorf("a session for a blocked account: %v", err)
+	}
+}
+
+// A restore says who had made the block, and the audit trail who restored it.
+func TestARestoredBlockKeepsItsAuthor(t *testing.T) {
+	s, _ := newTestServer(t, nil, nil)
+	rec := do(t, s, "POST", "/api/cluster/account-blocks", `{"issuer":"https://idp.test","subject":"u","reason":"abuse","blockedBy":"op@example.test"}`, true)
+	var b store.AccountBlock
+	if err := json.Unmarshal(rec.Body.Bytes(), &b); err != nil || rec.Code != http.StatusCreated || b.BlockedBy != "op@example.test" {
+		t.Errorf("block: %d %s", rec.Code, rec.Body)
+	}
+	if got := clusterAudits(t, s, "account.block"); len(got) != 1 || got[0] != "admin token|u|abuse" {
 		t.Errorf("audit: %q", got)
 	}
 }

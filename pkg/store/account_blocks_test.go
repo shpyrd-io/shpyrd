@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 )
@@ -77,7 +78,9 @@ func TestAccountBlock(t *testing.T) {
 			open("acme", other, "other")
 			open("acme", elsewhere, "elsewhere")
 
-			if found, err := s.FindIdentities(ctx, "ANA@example.test"); err != nil || len(found) != 4 {
+			// The four with the address, and the first account's in the
+			// workspace that knows it by an older one.
+			if found, err := s.FindIdentities(ctx, "ANA@example.test"); err != nil || len(found) != 5 {
 				t.Errorf("found by email: %d %v", len(found), err)
 			}
 			if found, err := s.FindIdentities(ctx, "ana"); err != nil || len(found) != 4 {
@@ -168,6 +171,44 @@ func TestAccountBlock(t *testing.T) {
 			}
 			if got, err := s.MembershipsOf(ctx, account.Issuer, account.Connector, account.Subject); err != nil || len(got) != 1 {
 				t.Errorf("memberships after the unblock: %v %v", got, err)
+			}
+		})
+	}
+}
+
+// An account is found by any email it has, with every identity it has: the
+// workspaces that know it by another email included.
+func TestFindIdentitiesFollowsTheAccount(t *testing.T) {
+	for name, open := range implementations(t) {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			s := open(t)
+			if _, err := s.CreateWorkspace(ctx, Workspace{Slug: "acme", Name: "Acme"}); err != nil {
+				t.Fatal(err)
+			}
+			for _, p := range []struct{ ws, email, subject, connector string }{
+				{DefaultWorkspace, "new@example.test", "u1", "c"}, {"acme", "old@example.test", "u1", "c"},
+				{"acme", "other@example.test", "u1", "another"}, {DefaultWorkspace, "bia@example.test", "u2", "c"},
+			} {
+				if _, err := s.TouchIdentity(ctx, p.ws, Identity{Realm: RealmWorkspace, Email: p.email, Issuer: "https://idp.test", Subject: p.subject, Connector: p.connector}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for key, want := range map[string]string{
+				"new@example.test": "new@example.test old@example.test", "OLD@example.test": "new@example.test old@example.test",
+				"bia@example.test": "bia@example.test", "u1": "new@example.test old@example.test other@example.test", "nobody": "", " ": "",
+			} {
+				list, err := s.FindIdentities(ctx, key)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var got []string
+				for _, it := range list {
+					got = append(got, it.Email)
+				}
+				if strings.Join(got, " ") != want {
+					t.Errorf("%q finds %q, want %q", key, got, want)
+				}
 			}
 		})
 	}

@@ -376,6 +376,14 @@ func runRestore(ctx context.Context, cmd *cobra.Command, g *globalFlags, f *rest
 			}
 			return err
 		},
+		BlockAccount: func(ctx context.Context, b store.AccountBlock) error {
+			body, err := json.Marshal(b)
+			if err != nil {
+				return err
+			}
+			_, err = serverRequest(ctx, k, "POST", "api/cluster/account-blocks", body, "application/json")
+			return err
+		},
 		Log: func(format string, args ...any) { fmt.Fprintf(out, format+"\n", args...) },
 	}
 	fmt.Fprintln(out)

@@ -233,6 +233,22 @@ func (e *Exporter) Export(ctx context.Context, w io.Writer) (*Manifest, error) {
 			}
 			man.Objects += 1 + len(dump.Teams) + len(dump.Grants)
 		}
+		// Who is blocked across the platform (shpyrd-spec-010): of no
+		// workspace, so in no workspace's dump.
+		blocks, err := e.Store.ListAccountBlocks(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("list account blocks: %w", err)
+		}
+		if len(blocks) > 0 {
+			raw, err := json.MarshalIndent(blocks, "", "  ")
+			if err != nil {
+				return nil, err
+			}
+			if err := add(AccountBlocksPath, raw); err != nil {
+				return nil, err
+			}
+			man.Objects += len(blocks)
+		}
 		// The tombstones (#274), so a restore of this archive knows which
 		// workspaces were deleted on purpose and does not bring them back.
 		if dead, err := e.Store.ListDeletedWorkspaces(ctx); err == nil && len(dead) > 0 {
@@ -505,6 +521,10 @@ func (a *Archive) Objects(path string) ([]unstructured.Unstructured, error) {
 }
 
 // Paths lists files with a prefix, sorted.
+// AccountBlocksPath is where an archive lists the accounts blocked across the
+// platform.
+const AccountBlocksPath = "cluster/account-blocks.json"
+
 // DeletedWorkspacesPath is where an archive lists the workspaces deleted
 // before it was made (#274): the tombstones, as store.Workspace rows.
 const DeletedWorkspacesPath = "cluster/deleted-workspaces.json"

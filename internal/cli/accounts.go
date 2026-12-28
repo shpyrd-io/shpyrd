@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/url"
+	"slices"
 	"strings"
 	"text/tabwriter"
 
@@ -73,7 +74,7 @@ func printAccounts(out io.Writer, list []api.AccountView) {
 		return
 	}
 	w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(w, "SUBJECT\tEMAIL\tBLOCKED\tWORKSPACES")
+	fmt.Fprintln(w, "SUBJECT\tCONNECTOR\tEMAIL\tBLOCKED\tWORKSPACES")
 	for _, a := range list {
 		blocked := "no"
 		if a.Blocked {
@@ -87,7 +88,7 @@ func printAccounts(out io.Writer, list []api.AccountView) {
 			}
 			in = append(in, s)
 		}
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", a.Subject, firstNonEmpty(a.Email, "-"), blocked, firstNonEmpty(strings.Join(in, ", "), "-"))
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", a.Subject, firstNonEmpty(a.Connector, "-"), firstNonEmpty(a.Email, "-"), blocked, firstNonEmpty(strings.Join(in, ", "), "-"))
 	}
 	w.Flush()
 }
@@ -108,9 +109,9 @@ func newAccountsBlockedCmd(g *globalFlags) *cobra.Command {
 					return
 				}
 				w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
-				fmt.Fprintln(w, "SUBJECT\tEMAIL\tSINCE\tBY\tREASON")
+				fmt.Fprintln(w, "SUBJECT\tCONNECTOR\tEMAIL\tSINCE\tBY\tREASON")
 				for _, b := range list {
-					fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", b.Subject, firstNonEmpty(b.Email, "-"), b.CreatedAt.Format("2006-01-02 15:04"), firstNonEmpty(b.BlockedBy, "-"), b.Reason)
+					fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", b.Subject, firstNonEmpty(b.Connector, "-"), firstNonEmpty(b.Email, "-"), b.CreatedAt.Format("2006-01-02 15:04"), firstNonEmpty(b.BlockedBy, "-"), b.Reason)
 				}
 				w.Flush()
 			})
@@ -119,7 +120,7 @@ func newAccountsBlockedCmd(g *globalFlags) *cobra.Command {
 }
 
 func newAccountsBlockCmd(g *globalFlags) *cobra.Command {
-	var reason string
+	var reason, connector string
 	cmd := &cobra.Command{
 		Use:   "block <email|subject> --reason <why>",
 		Short: "End a person's access everywhere",
@@ -132,12 +133,15 @@ with an unblock. Workspaces they own keep running.`,
 			if err := accountCall(ctx, g, cmd, "GET", "api/cluster/accounts?q="+url.QueryEscape(args[0]), nil, &list); err != nil {
 				return err
 			}
+			if cmd.Flags().Changed("connector") {
+				list = slices.DeleteFunc(list, func(a api.AccountView) bool { return a.Connector != connector })
+			}
 			switch len(list) {
 			case 0:
 				return fmt.Errorf("nobody has signed in with %q", args[0])
 			case 1:
 			default:
-				return fmt.Errorf("%d accounts match %q: name one by its subject (shpyrd-ctl accounts find %s)", len(list), args[0], args[0])
+				return fmt.Errorf("%d accounts match %q: name one by its subject, and --connector when that is the same (shpyrd-ctl accounts find %s)", len(list), args[0], args[0])
 			}
 			a := list[0]
 			body := store.AccountBlock{Account: a.Account, Email: a.Email, Reason: reason}
@@ -156,12 +160,16 @@ with an unblock. Workspaces they own keep running.`,
 		},
 	}
 	cmd.Flags().StringVar(&reason, "reason", "", "why, for the list and the audit trail")
+	cmd.Flags().StringVar(&connector, "connector", "", connectorHelp)
 	_ = cmd.MarkFlagRequired("reason")
 	return cmd
 }
 
+const connectorHelp = "the account's connector, when two accounts have one subject"
+
 func newAccountsUnblockCmd(g *globalFlags) *cobra.Command {
-	return &cobra.Command{
+	var connector string
+	cmd := &cobra.Command{
 		Use:   "unblock <email|subject>",
 		Short: "Let a blocked person sign in again",
 		Args:  cobra.ExactArgs(1),
@@ -169,6 +177,9 @@ func newAccountsUnblockCmd(g *globalFlags) *cobra.Command {
 			ctx, list := signalContext(), []store.AccountBlock{}
 			if err := accountCall(ctx, g, cmd, "GET", "api/cluster/account-blocks", nil, &list); err != nil {
 				return err
+			}
+			if cmd.Flags().Changed("connector") {
+				list = slices.DeleteFunc(list, func(b store.AccountBlock) bool { return b.Connector != connector })
 			}
 			b, err := blockNamed(list, args[0])
 			if err != nil {
@@ -182,6 +193,8 @@ func newAccountsUnblockCmd(g *globalFlags) *cobra.Command {
 			})
 		},
 	}
+	cmd.Flags().StringVar(&connector, "connector", "", connectorHelp)
+	return cmd
 }
 
 // blockNamed is the one block of a subject, or of an email when only one
@@ -191,7 +204,7 @@ func blockNamed(list []store.AccountBlock, key string) (*store.AccountBlock, err
 	for i, b := range list {
 		if b.Subject == key || strings.EqualFold(b.Email, key) {
 			if found != nil {
-				return nil, errors.New("several blocked accounts match: name one by its subject (shpyrd-ctl accounts blocked)")
+				return nil, errors.New("several blocked accounts match: name one by its subject, and --connector when that is the same (shpyrd-ctl accounts blocked)")
 			}
 			found = &list[i]
 		}

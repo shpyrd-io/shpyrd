@@ -239,6 +239,19 @@ func (st *sessionStore) get(id string) (*session, bool) {
 	return s, true
 }
 
+// recheck makes the next look at a session ask the store: before a
+// credential that outlives it is made, and after a block ended sessions. ""
+// is every session.
+func (st *sessionStore) recheck(id string) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if id == "" {
+		clear(st.cache)
+		return
+	}
+	delete(st.cache, id)
+}
+
 func (st *sessionStore) touch(id string, at time.Time) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()

@@ -39,6 +39,17 @@ func (s *Server) admitAccount(ctx context.Context, id ext.Identity) error {
 	return nil
 }
 
+// suspendedNow says the person has no access to the request's workspace:
+// asked before a credential is made for them, where a session alone would
+// do otherwise.
+func (s *Server) suspendedNow(c *gin.Context, subject string) (bool, error) {
+	snap, err := s.authz.SnapshotFor(c.Request.Context(), s.workspace(c))
+	if err != nil {
+		return false, err
+	}
+	return snap.Suspended[subject], nil
+}
+
 // whileAdmitted is a context that ends when the person behind the request
 // loses their access to the workspace. ended says that was why.
 func (s *Server) whileAdmitted(c *gin.Context, parent context.Context) (ctx context.Context, ended func() bool, stop func()) {
@@ -168,19 +179,22 @@ func (s *Server) listAccountBlocks(c *gin.Context) {
 }
 
 // blockAccount is POST /api/cluster/account-blocks {issuer, connector,
-// subject, email?, reason}. It suspends no workspace.
+// subject, email?, reason, blockedBy?}. It suspends no workspace. A restore
+// of a backup says in blockedBy who had made the block; the audit trail has
+// who asks now.
 func (s *Server) blockAccount(c *gin.Context) {
 	var req struct {
 		store.Account
-		Email  string `json:"email"`
-		Reason string `json:"reason"`
+		Email     string `json:"email"`
+		Reason    string `json:"reason"`
+		BlockedBy string `json:"blockedBy"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		abort(c, http.StatusBadRequest, err)
 		return
 	}
 	req.Reason = strings.TrimSpace(req.Reason)
-	if !req.Valid() || len(req.Issuer) > 512 || len(req.Subject) > 512 || len(req.Connector) > 512 {
+	if !req.Valid() || len(req.Issuer) > 512 || len(req.Subject) > 512 || len(req.Connector) > 512 || len(req.BlockedBy) > 512 {
 		abort(c, http.StatusBadRequest, errors.New("name the account: its issuer, connector and subject"))
 		return
 	}
@@ -193,7 +207,7 @@ func (s *Server) blockAccount(c *gin.Context) {
 		abort(c, http.StatusBadRequest, errors.New("you cannot block yourself"))
 		return
 	}
-	b, created, err := s.applyAccountBlock(c, store.AccountBlock{Account: req.Account, Email: req.Email, Reason: req.Reason, BlockedBy: actorName(me)})
+	b, created, err := s.applyAccountBlock(c, store.AccountBlock{Account: req.Account, Email: req.Email, Reason: req.Reason, BlockedBy: firstNonEmpty(req.BlockedBy, actorName(me))})
 	if err != nil {
 		abort(c, http.StatusBadGateway, err)
 		return
@@ -230,7 +244,7 @@ func (s *Server) applyAccountBlock(c *gin.Context, b store.AccountBlock) (*store
 	if err != nil {
 		return nil, false, err
 	}
-	s.membershipChanged()
+	s.accessChanged()
 	if created {
 		s.audit(c, "", "account.block", accountTarget(*out), out.Reason)
 	}
@@ -242,9 +256,21 @@ func (s *Server) liftAccountBlock(c *gin.Context, a store.Account, why string) e
 	if err != nil {
 		return err
 	}
-	s.membershipChanged()
+	s.accessChanged()
+	if why == "" {
+		why = "had been blocked for: " + b.Reason
+	}
 	s.audit(c, "", "account.unblock", accountTarget(*b), why)
 	return nil
+}
+
+// accessChanged follows a block or its end: roles are read again, and so is
+// every session, since the store deleted some.
+func (s *Server) accessChanged() {
+	s.membershipChanged()
+	if s.rp != nil {
+		s.rp.sessions.recheck("")
+	}
 }
 
 // accountTarget names an account in the audit trail: the address it was

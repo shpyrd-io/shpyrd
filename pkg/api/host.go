@@ -110,6 +110,9 @@ func (h *host) SetRoles(c *gin.Context, roles authz.Roles) { c.Set(rolesKey, rol
 func (h *host) SessionAuth(c *gin.Context) (bool, error) { return h.s.sessionAuth(c) }
 func (h *host) Session(c *gin.Context) (string, ext.Identity, bool) {
 	sid, _ := c.Cookie(sessionCookie)
+	if c.Request.Method == http.MethodPost && sid != "" {
+		h.s.rp.sessions.recheck(sid) // an answer to a form: what it grants outlives the session
+	}
 	sess, ok := h.s.rp.sessions.getIn(sid, h.s.realmAt(c), h.s.workspaceID(c))
 	if !ok || sess == nil {
 		return "", ext.Identity{}, false
@@ -117,6 +120,9 @@ func (h *host) Session(c *gin.Context) (string, ext.Identity, bool) {
 	return sess.CSRF, sess.Identity, true
 }
 func (h *host) OpenSession(ctx context.Context, realm, workspace string, id ext.Identity) (string, string, error) {
+	if err := h.s.admitAccount(ctx, id); err != nil {
+		return "", "", err
+	}
 	sess, err := h.s.rp.sessions.create(ctx, realm, workspace, id, "")
 	if err != nil {
 		return "", "", err

@@ -122,7 +122,7 @@ A workspace enforces roles from the start: someone who signs in with no role and
 
 Suspending is one workspace's decision. The platform's operator can **block** a person everywhere, in the console under **Blocked accounts** or with `shpyrd-ctl accounts block <email> --reason <why>`. The block follows the account at the identity provider, not the email, and holds in every workspace and at the console:
 
-- what they have open ends within about 15 seconds, open terminals and followed logs included;
+- what they have open ends within about 15 seconds, open terminals and followed logs included, and the apps that ask for a sign-in within about 25;
 - their sessions, API tokens, CLI credentials and assistant connections are deleted;
 - no sign-in is accepted until the operator unblocks them. A workspace's own administrators cannot.
 
