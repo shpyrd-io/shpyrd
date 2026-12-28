@@ -189,6 +189,73 @@ resource "oci_containerengine_node_pool" "apps" {
   }
 }
 
+# The build pool (shpyrd-spec-013): Dockerfile builds and nothing else, away
+# from the machines that run apps. Enabled when builds_max_count > 0. Pods
+# reach it by its label alone, and every other pod asks for another pool.
+# The autoscaler owns the count between builds_min_count and
+# builds_max_count, as on the apps pool. No registry-trust taint: these
+# nodes pull no image of a project.
+resource "oci_containerengine_node_pool" "builds" {
+  count = var.builds_max_count > 0 ? 1 : 0
+
+  cluster_id         = oci_containerengine_cluster.this.id
+  compartment_id     = local.compartment_id
+  name               = "builds"
+  kubernetes_version = var.kubernetes_version
+  node_shape         = var.node_shape
+  ssh_public_key     = local.ssh_public_key
+  node_metadata      = { user_data = local.node_user_data }
+
+  node_shape_config {
+    ocpus         = var.builds_node_ocpus
+    memory_in_gbs = var.builds_node_memory_gb
+  }
+
+  node_source_details {
+    source_type             = "IMAGE"
+    image_id                = local.node_image_id
+    boot_volume_size_in_gbs = var.node_boot_volume_gb
+  }
+
+  initial_node_labels {
+    key   = "shpyrd.io/pool"
+    value = "builds"
+  }
+
+  node_config_details {
+    size    = var.builds_min_count
+    nsg_ids = [oci_core_network_security_group.workers.id]
+
+    placement_configs {
+      availability_domain = local.ad
+      subnet_id           = oci_core_subnet.this["workers"].id
+    }
+
+    node_pool_pod_network_option_details {
+      cni_type          = "OCI_VCN_IP_NATIVE"
+      pod_subnet_ids    = [oci_core_subnet.this["pods"].id]
+      pod_nsg_ids       = [oci_core_network_security_group.pods.id]
+      max_pods_per_node = var.max_pods_per_node
+    }
+  }
+
+  lifecycle {
+    ignore_changes = [node_config_details[0].size]
+    precondition {
+      condition     = var.apps_max_count > 0
+      error_message = "The build pool needs an apps pool (apps_max_count > 0): without one apps run on any node, the build pool's included."
+    }
+    precondition {
+      condition     = var.builds_max_count >= var.builds_min_count
+      error_message = "builds_max_count must be at least builds_min_count."
+    }
+    precondition {
+      condition     = local.node_image_id != null
+      error_message = "No ${local.node_arch} OKE image for Kubernetes ${var.kubernetes_version} in this region."
+    }
+  }
+}
+
 # The data pool (RFC-0077 Q1): customer databases and Redis, separate from
 # the platform pool so the platform nodes are not affected by database load.
 # Enabled when data_max_count > 0. Its size is data_min_count and Terraform

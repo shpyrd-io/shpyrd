@@ -23,7 +23,7 @@ import (
 // Node pools (RFC-0077). A cloud cluster's nodes carry the label
 // shpyrd.io/pool: platform, apps or data. The controller pins what it runs
 // for projects (processes and builds to apps, databases and stores to
-// data); the installer pins what it installs: every pod a component makes
+// data, and Dockerfile builds to a pool of their own where one is named); the installer pins what it installs: every pod a component makes
 // runs on the component's pool, through a node selector added to what the
 // component renders, Helm's or Kustomize's. DaemonSets are left as they
 // are: they run on every node by design. Without a pool (kind, or an empty
@@ -163,6 +163,13 @@ func (e *Engine) checkPools(ctx context.Context) error {
 			if p := e.poolOf(c); p != "" {
 				pinned[p] = append(pinned[p], c.Name)
 			}
+			// The server is what sends the builds there.
+			if p := e.vars[VarBuildPool]; p != "" && c.Name == ServerComponent {
+				if err := checkBuildPool(e.vars); err != nil {
+					return err
+				}
+				pinned[p] = append(pinned[p], "Dockerfile builds")
+			}
 		}
 	}
 	pools := make([]string, 0, len(pinned))
@@ -177,6 +184,21 @@ func (e *Engine) checkPools(ctx context.Context) error {
 		}
 		if len(nodes.Items) == 0 {
 			return fmt.Errorf("no node is labelled %s=%s, where %s would run (RFC-0077): contrib/*/terraform labels its node pools; on another cluster, label the nodes (kubectl label node <name> %s=%s)", PoolLabel, p, strings.Join(pinned[p], ", "), PoolLabel, p)
+		}
+	}
+	return nil
+}
+
+// checkBuildPool refuses a build pool that would not keep the builds apart
+// (shpyrd-spec-013).
+func checkBuildPool(vars map[string]string) error {
+	pool := vars[VarBuildPool]
+	if vars[VarAppsPool] == "" {
+		return fmt.Errorf("%s=%s needs an apps pool too (%s): without one apps run on any node, the build pool's included", VarBuildPool, pool, VarAppsPool)
+	}
+	for _, v := range []string{VarAppsPool, VarPlatformPool, VarDataPool} {
+		if vars[v] == pool {
+			return fmt.Errorf("%s and %s are both %q: the build pool is for Dockerfile builds alone (leave it empty to build on the apps pool)", VarBuildPool, v, pool)
 		}
 	}
 	return nil

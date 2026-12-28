@@ -724,6 +724,7 @@ func newAppReconciler(p appReconcilerParts) *controller.AppReconciler {
 			RegistryDeletes:         os.Getenv("SHPYRD_REGISTRY_IP") != "",
 			BuildCacheRegistry:      os.Getenv("SHPYRD_BUILD_CACHE_REGISTRY"),
 			AppsPool:                os.Getenv("SHPYRD_APPS_POOL"),
+			BuildPool:               os.Getenv("SHPYRD_BUILD_POOL"),
 			PlatformPool:            os.Getenv("SHPYRD_PLATFORM_POOL"),
 			WildcardTLS:             os.Getenv("SHPYRD_WILDCARD_TLS") == "true",
 			PublicAPIEnabled:        os.Getenv("SHPYRD_PUBLIC_API_ENABLED") == "true",

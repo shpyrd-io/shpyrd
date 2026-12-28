@@ -111,6 +111,7 @@ vars:
   # node group "platform"; init refuses a platform pool with no node.
   SHPYRD_PLATFORM_POOL: platform
   SHPYRD_APPS_POOL: ""
+  SHPYRD_BUILD_POOL: ""
   SHPYRD_DATA_POOL: ""
   # The Kubernetes `cluster export` renders the charts for: the version
   # contrib/aws/terraform creates. cluster init uses the cluster's own.

@@ -125,6 +125,9 @@ type Config struct {
 	// datastores select the data pool (their reconcilers' DataPool).
 	AppsPool     string
 	PlatformPool string
+	// BuildPool is the pool of Dockerfile builds (shpyrd-spec-013), "" to
+	// run them on AppsPool.
+	BuildPool string
 	// BuildCacheSize is the kpack cache volume size (e.g. "2Gi"); empty disables.
 	// Ignored when BuildCacheRegistry is set.
 	BuildCacheSize string
@@ -1126,6 +1129,15 @@ func (c Config) appsNodeSelector() map[string]string {
 		return nil
 	}
 	return map[string]string{PoolLabel: c.AppsPool}
+}
+
+// dockerfileNodeSelector pins a Dockerfile build to the build pool, or to
+// the apps pool on an install without one.
+func (c Config) dockerfileNodeSelector() map[string]string {
+	if c.BuildPool == "" {
+		return c.appsNodeSelector()
+	}
+	return map[string]string{PoolLabel: c.BuildPool}
 }
 
 // platformNodeSelector pins a pod to the platform pool, nil in single-pool mode.

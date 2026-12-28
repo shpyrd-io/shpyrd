@@ -22,6 +22,11 @@ output "data_node_pool_id" {
   value       = var.data_max_count > 0 ? oci_containerengine_node_pool.data[0].id : ""
 }
 
+output "builds_node_pool_id" {
+  description = "Build node pool OCID (shpyrd-spec-013), empty when builds_max_count = 0."
+  value       = var.builds_max_count > 0 ? oci_containerengine_node_pool.builds[0].id : ""
+}
+
 output "node_pool_min" {
   value = var.node_min_count
 }
@@ -151,6 +156,10 @@ resource "local_file" "shpyrd_vars" {
     SHPYRD_NODE_POOL_ID=${var.apps_max_count > 0 ? oci_containerengine_node_pool.apps[0].id : (var.node_min_count > 0 ? oci_containerengine_node_pool.workers.id : "")}
     SHPYRD_NODE_MIN_COUNT=${var.apps_max_count > 0 ? tostring(var.apps_min_count) : (var.node_min_count > 0 ? tostring(var.node_min_count) : "1")}
     SHPYRD_NODE_MAX_COUNT=${var.apps_max_count > 0 ? tostring(var.apps_max_count) : (var.node_min_count > 0 ? tostring(var.node_max_count) : "5")}
+    SHPYRD_BUILD_POOL=${var.builds_max_count > 0 ? "builds" : ""}
+    SHPYRD_BUILD_NODE_POOL_ID=${var.builds_max_count > 0 ? oci_containerengine_node_pool.builds[0].id : ""}
+    SHPYRD_BUILD_NODE_MIN_COUNT=${var.builds_max_count > 0 ? tostring(var.builds_min_count) : ""}
+    SHPYRD_BUILD_NODE_MAX_COUNT=${var.builds_max_count > 0 ? tostring(var.builds_max_count) : ""}
     SHPYRD_DATA_POOL=${var.data_max_count > 0 ? "data" : ""}
     SHPYRD_APPS_POOL=${var.apps_max_count > 0 ? "apps" : ""}
     SHPYRD_PLATFORM_POOL=platform
