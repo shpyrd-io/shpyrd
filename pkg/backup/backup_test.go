@@ -331,6 +331,10 @@ func TestExportEncryptedSpoolsToDiskAndStreamsSources(t *testing.T) {
 	if man, err := exporter("elsewhere").Export(context.Background(), io.Discard); err != nil || len(man.MissingSources) != 0 {
 		t.Errorf("a source elsewhere: %+v %v", man, err)
 	}
+	// One archive, and it is gone: a small install still has its backup.
+	if man, err := exporter("missing").Export(context.Background(), io.Discard); err != nil || strings.Join(man.MissingSources, " ") != "missing" {
+		t.Errorf("the only source is gone: %+v %v", man, err)
+	}
 
 	// A store that has none of them, or that fails, ends the export, and the
 	// half-written file is removed.
