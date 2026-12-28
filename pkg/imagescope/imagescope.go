@@ -82,6 +82,17 @@ func Decode(v string) (Record, error) {
 	return Record{Image: image, Cache: cache}, nil
 }
 
+// WorkspaceKey is the key of the workspace the record was made in, "" when
+// the repository is not one ImagePath gives. It is the workspace a
+// namespace belongs to as the platform recorded it, once.
+func (r Record) WorkspaceKey() string {
+	parts := strings.Split(r.Image, "/")
+	if len(parts) != 3 || parts[0] != "apps" {
+		return ""
+	}
+	return parts[1]
+}
+
 // Overlaps says two records name a repository in common, or one under the
 // other: a record is never given to a second namespace.
 func (r Record) Overlaps(o Record) bool {

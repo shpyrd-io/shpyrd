@@ -45,7 +45,7 @@ export function mockProjectArchives(scope: string) {
     simulateMove: (id: string) => run(id, "move"),
     backupProject: async (id: string, options?: { files?: boolean }) => {
       await run(id, "export");
-      return options?.files ? [] : ["bucket uploads travels by reference: its files stay in the store and a restore in this cluster finds them; export with files to carry them in the archive"];
+      return options?.files ? [] : ["bucket uploads travels by reference: its files stay in the store, and a restore in this workspace finds them while this bucket exists; export with files to carry them in the archive"];
     },
     restoreProject: (id: string, _file: File) => run(id, "restore"),
     recoverProject: (id: string) => run(id, "restore"),

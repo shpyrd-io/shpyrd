@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -19,6 +20,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 
 	shpyrdv1 "github.com/shpyrd-io/shpyrd/api/v1alpha1"
+	"github.com/shpyrd-io/shpyrd/pkg/bucketscope"
 	"github.com/shpyrd-io/shpyrd/pkg/objectstore"
 )
 
@@ -185,6 +187,9 @@ func (r *ObjectBucketReconciler) reconcile(ctx context.Context, store BucketStor
 	if r.UseGateway {
 		bucket = objectstore.LogicalBucketName(b.Namespace, b.Name)
 	}
+	if err := r.vetAlias(ctx, b); err != nil {
+		return err
+	}
 	spec := objectstore.BucketSpec{Name: bucket, Versioning: b.Spec.Versioning, RetentionDays: b.Spec.RetentionDays, MaxBytes: b.CapBytes(), Public: b.Spec.Public, Alias: b.Spec.Alias}
 	if err := store.EnsureBucket(ctx, spec); err != nil {
 		return err
@@ -282,6 +287,23 @@ func (r *ObjectBucketReconciler) reconcile(ctx context.Context, store BucketStor
 		}
 	}
 	return nil
+}
+
+var errAliasRefused = errors.New("this bucket was made to serve files that are not in a bucket of this workspace's projects: contact the platform operator")
+
+// vetAlias judges the bucket whose objects b would serve (the rule is
+// pkg/bucketscope) before the store hears of it. A served bucket's alias
+// is settled: the store refuses a change of it.
+func (r *ObjectBucketReconciler) vetAlias(ctx context.Context, b *shpyrdv1.ObjectBucket) error {
+	if b.Spec.Alias == "" || !r.UseGateway || b.Status.Bucket == objectstore.LogicalBucketName(b.Namespace, b.Name) {
+		return nil
+	}
+	_, err := bucketscope.Source(ctx, r.Client, b.Namespace, b.Spec.Alias, DefaultWorkspace())
+	if refused, ok := bucketscope.IsRefused(err); ok {
+		log.FromContext(ctx).Info("bucket alias refused", "reason", refused.Reason)
+		return errAliasRefused
+	}
+	return err
 }
 
 func (r *ObjectBucketReconciler) cleanup(ctx context.Context, store BucketStore, b *shpyrdv1.ObjectBucket) error {

@@ -21,7 +21,6 @@ import (
 	shpyrdv1 "github.com/shpyrd-io/shpyrd/api/v1alpha1"
 	"github.com/shpyrd-io/shpyrd/pkg/ids"
 	"github.com/shpyrd-io/shpyrd/pkg/install"
-	"github.com/shpyrd-io/shpyrd/pkg/objectstore"
 	"github.com/shpyrd-io/shpyrd/pkg/project"
 	"github.com/shpyrd-io/shpyrd/pkg/projectarchive"
 )
@@ -74,6 +73,9 @@ func (s *Server) restoreProjectArchive(c *gin.Context) {
 	}
 	if err := s.checkArchiveCompatibility(ctx, app, original, m); err != nil {
 		abort(c, http.StatusConflict, err)
+		return
+	}
+	if !s.vetArchiveBuckets(c, app, m) {
 		return
 	}
 	op, err := s.beginProjectArchive(ctx, app, "restore", original)
@@ -266,19 +268,21 @@ func (s *Server) createArchiveResources(ctx context.Context, app *shpyrdv1.App, 
 		if !apierrors.IsNotFound(err) {
 			return err
 		}
+		alias := s.archiveAlias(app, b)
+		if alias != "" && !m.aliases[alias] {
+			return errArchiveBucket(b.Name)
+		}
 		op.CreatedBuckets = append(op.CreatedBuckets, b.Name)
 		if err := s.saveProjectArchive(ctx, app.Namespace, op); err != nil {
 			return err
 		}
 		current = &shpyrdv1.ObjectBucket{ObjectMeta: metav1.ObjectMeta{Name: b.Name, Namespace: app.Namespace, Labels: map[string]string{projectOperationLabel: op.ID, shpyrdv1.LabelManagedBy: "shpyrd", shpyrdv1.LabelProject: app.Spec.Slug}}, Spec: b.Spec}
-		current.Spec.Alias, current.Spec.SecretName = "", ""
 		// The objects live under the name the first project gave them:
 		// a restore into another namespace on the gateway serves them
-		// through an alias (storage plan step 5). Carried files are
-		// written into the bucket's own name instead.
-		if b.Logical != "" && !b.Files && s.vars(install.VarGatewayBucket) != "" && objectstore.LogicalBucketName(app.Namespace, b.Name) != b.Logical {
-			current.Spec.Alias = b.Logical
-		}
+		// through an alias (storage plan step 5), one vetArchiveBuckets
+		// accepted. Carried files are written into the bucket's own name
+		// instead.
+		current.Spec.Alias, current.Spec.SecretName = alias, ""
 		if err := s.apps.Create(ctx, current); err != nil {
 			return err
 		}

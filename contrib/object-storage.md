@@ -207,8 +207,10 @@ bytes until the sweep measures. The admin route `GET /v1/usage?bucket=`
 answers from the counter once a bucket is measured (a new bucket is; an
 older descriptor or an alias after its first sweep). An alias
 (`spec.alias`, set by a project restore into another namespace, never by
-hand) serves another logical bucket's prefix; deleting an aliased bucket
-takes only its key.
+hand) serves another logical bucket's prefix: only one of a project of
+the same workspace (shpyrd-spec-009), which the API checks before the
+restore and the controller before the gateway is asked. Deleting an
+aliased bucket takes only its key.
 
 **Metrics** are on the admin port at `/metrics` (a ServiceMonitor
 scrapes them; the NetworkPolicy lets the monitoring namespace in):
