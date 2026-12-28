@@ -10,6 +10,8 @@ import type {
   BackupInfo,
   ClusterSettings,
   ClusterSummary,
+  Account,
+  AccountBlock,
   ConsoleUser,
   CostDrain,
   HelmRelease,
@@ -130,6 +132,18 @@ type Things = {
   links: Link[];
   settings: ClusterSettings;
 };
+
+// People to block, and who is blocked: kept until the page is reloaded.
+const people: Account[] = [
+  {
+    issuer: "https://id.example.com", connector: "company", subject: "user_2x91", email: "sam@example.com", name: "Sam", blocked: false,
+    workspaces: [
+      { slug: "samples", name: "Samples", role: "owner", onlyOwner: true, status: "active" },
+      { slug: "acme", name: "Acme", role: "member", status: "active" },
+    ],
+  },
+];
+let blocks: AccountBlock[] = [];
 
 // The shape of the files changes with the application: what a browser
 // kept from an older shape is left behind under the older name.
@@ -376,6 +390,22 @@ export const mock: Api = {
 
   consoleUsers: async () => (await thingsOf.get()).consoleUsers,
   consolePrincipals: async () => [],
+  findAccounts: async (q) => {
+    await wait();
+    const key = q.trim().toLowerCase();
+    return people.filter((a) => a.email === key || a.subject === q.trim()).map((a) => ({ ...a, blocked: blocks.some((b) => b.subject === a.subject) }));
+  },
+  accountBlocks: async () => [...blocks],
+  blockAccount: async ({ reason, ...account }) => {
+    await wait();
+    const block = { ...account, id: `block-${account.subject}`, reason, blockedBy: (me as Identity).email, createdAt: now() };
+    blocks = [block, ...blocks.filter((b) => b.id !== block.id)];
+    return block;
+  },
+  unblockAccount: async (id) => {
+    await wait();
+    blocks = blocks.filter((b) => b.id !== id);
+  },
   addConsoleUser: async ({ principalId }) => {
  const email = principalId, password = undefined;
     await wait();

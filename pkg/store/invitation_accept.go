@@ -59,7 +59,7 @@ func (m *Memory) AcceptInvitation(_ context.Context, ws, invitationID, principal
 	var person *Identity
 	for i := range m.identities {
 		p := &m.identities[i]
-		if p.WorkspaceID == w.ID && p.ID == principalID && p.Realm == RealmWorkspace && p.Subject != "" && p.Status != StatusSuspended {
+		if p.WorkspaceID == w.ID && p.ID == principalID && p.Realm == RealmWorkspace && p.Subject != "" && m.seen(*p).Status != StatusSuspended {
 			person = p
 		}
 	}

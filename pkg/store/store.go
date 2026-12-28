@@ -475,14 +475,17 @@ type Identity struct {
 	Subject   string `json:"subject,omitempty"`
 	Connector string `json:"connector,omitempty"`
 
-	ID          string    `json:"id"`
-	WorkspaceID string    `json:"workspaceId"`
-	Realm       string    `json:"realm"` // workspace, console, operator
-	Email       string    `json:"email"`
-	Name        string    `json:"name,omitempty"`
-	Provider    string    `json:"provider,omitempty"` // last login method
-	Groups      []string  `json:"groups,omitempty"`   // last groups claim
-	Status      string    `json:"status"`             // active, suspended
+	ID          string   `json:"id"`
+	WorkspaceID string   `json:"workspaceId"`
+	Realm       string   `json:"realm"` // workspace, console, operator
+	Email       string   `json:"email"`
+	Name        string   `json:"name,omitempty"`
+	Provider    string   `json:"provider,omitempty"` // last login method
+	Groups      []string `json:"groups,omitempty"`   // last groups claim
+	Status      string   `json:"status"`             // active, suspended
+	// Blocked says the person's account is blocked across the platform
+	// (AccountBlocks): Status is suspended while it lasts.
+	Blocked     bool      `json:"blocked,omitempty"`
 	FirstSeenAt time.Time `json:"firstSeenAt"`
 	LastSeenAt  time.Time `json:"lastSeenAt"`
 }
@@ -1258,6 +1261,7 @@ type Store interface {
 	Projects
 	Settings
 	ConsoleUsers
+	AccountBlocks
 	Costs
 	GitHub
 

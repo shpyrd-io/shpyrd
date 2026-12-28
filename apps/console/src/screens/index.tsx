@@ -2,12 +2,13 @@
 
 import { Link, Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { Archive, Boxes, Building2, CreditCard, Cpu, ExternalLink, Database, HardDrive, LayoutDashboard, LogIn, Mail, Package, Receipt, Send, Settings, ShieldCheck } from "lucide-react";
+import { Archive, Ban, Boxes, Building2, CreditCard, Cpu, ExternalLink, Database, HardDrive, LayoutDashboard, LogIn, Mail, Package, Receipt, Send, Settings, ShieldCheck } from "lucide-react";
 import { placeLinks, shown as visibleIn } from "@shpyrd/shared/links";
 import { NavList, NavListGroup, NavListItem } from "@shpyrd/ui/components/nav-list";
 import { api } from "@/api/api";
 import { usePerms } from "@/lib/perms";
 import { Frame } from "@/shell/frame";
+import { BlockedAccounts } from "./accounts";
 import { Backups } from "./backups";
 import { Components } from "./components";
 import { ConsoleUsers } from "./console-users";
@@ -63,6 +64,13 @@ const pages: Page[] = [
     slug: "console-users",
     title: "Console users",
     icon: <ShieldCheck />,
+    needs: "admin",
+  },
+  {
+    group: "Platform",
+    slug: "blocked-accounts",
+    title: "Blocked accounts",
+    icon: <Ban />,
     needs: "admin",
   },
   {
@@ -244,6 +252,7 @@ export function Pages() {
         <Route index element={<Overview />} />
         <Route path="cluster" element={<Navigate to="/" replace />} />
         <Route path="console-users" element={<ConsoleUsers />} />
+        <Route path="blocked-accounts" element={<BlockedAccounts />} />
         <Route path="costs" element={<Costs />} />
         <Route path="cost-drains" element={<CostDrains />} />
         <Route path="sign-in" element={<SignIn />} />

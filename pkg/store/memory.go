@@ -50,6 +50,7 @@ type Memory struct {
 	icons       map[string]projectIcon
 	settings    map[string]string
 	console     map[string]ConsoleUser
+	blocks      map[Account]AccountBlock
 	cost        *costsMemory
 	github      map[githubKey]*githubRow
 	githubLinks map[string]GitHubUserLink
@@ -691,7 +692,7 @@ func (m *Memory) TouchIdentity(_ context.Context, ws string, id Identity) (*Iden
 			}
 			it.Email = email
 			it.LastSeenAt = now
-			c := *it
+			c := m.seen(*it)
 			return &c, nil
 		}
 	}
@@ -704,6 +705,7 @@ func (m *Memory) TouchIdentity(_ context.Context, ws string, id Identity) (*Iden
 	}
 	it := Identity{ID: firstID(id.ID), Issuer: id.Issuer, Subject: id.Subject, Connector: id.Connector, WorkspaceID: w.ID, Realm: realm, Email: email, Name: id.Name, Provider: id.Provider, Groups: append([]string(nil), id.Groups...), Status: StatusActive, FirstSeenAt: now, LastSeenAt: now}
 	m.identities = append(m.identities, it)
+	it = m.seen(it)
 	return &it, nil
 }
 
@@ -717,7 +719,7 @@ func (m *Memory) ListIdentities(_ context.Context, ws string) ([]Identity, error
 	var out []Identity
 	for _, it := range m.identities {
 		if it.WorkspaceID == w.ID {
-			out = append(out, it)
+			out = append(out, m.seen(it))
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Email < out[j].Email })
@@ -749,7 +751,7 @@ func (m *Memory) SetIdentityStatus(ctx context.Context, ws, email, status string
 		it := &m.identities[i]
 		if it.WorkspaceID == w.ID && it.ID == email {
 			it.Status = status
-			c := *it
+			c := m.seen(*it)
 			return &c, nil
 		}
 	}
@@ -1394,7 +1396,7 @@ func (m *Memory) MembershipsOf(_ context.Context, issuer, connector, subject str
 	var out []Membership
 	for _, mb := range m.memberships {
 		for _, p := range m.identities {
-			if p.ID == mb.PrincipalID && p.WorkspaceID == mb.WorkspaceID && p.Realm == RealmWorkspace && p.Status == StatusActive &&
+			if p.ID == mb.PrincipalID && p.WorkspaceID == mb.WorkspaceID && p.Realm == RealmWorkspace && m.seen(p).Status == StatusActive &&
 				p.Issuer == issuer && p.Connector == connector && p.Subject == subject {
 				out = append(out, mb)
 			}

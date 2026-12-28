@@ -7,6 +7,8 @@ import type {
   ClusterSettings,
   ClusterSummary,
   SchedulingSummary,
+  Account,
+  AccountBlock,
   ConsoleUser,
   CostDrain,
   CostQuery,
@@ -98,6 +100,11 @@ export type Api = OverviewAPI & {
   consolePrincipals: () => Promise<{id:string;email:string;name?:string;provider?:string}[]>;
   addConsoleUser: (body: { principalId: string }) => Promise<ConsoleUser>;
   removeConsoleUser: (email: string) => Promise<void>;
+  // People across the platform, and the ones blocked in all of it.
+  findAccounts: (q: string) => Promise<Account[]>;
+  accountBlocks: () => Promise<AccountBlock[]>;
+  blockAccount: (body: { issuer: string; connector?: string; subject: string; email?: string; reason: string }) => Promise<AccountBlock>;
+  unblockAccount: (id: string) => Promise<void>;
   users: () => Promise<LocalUser[]>;
   createUser: (body: { email: string; name?: string; password: string }) => Promise<LocalUser>;
   setUserPassword: (email: string, password: string) => Promise<void>;

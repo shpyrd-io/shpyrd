@@ -106,6 +106,9 @@ func (s *Server) appLogs(c *gin.Context) {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, 30*time.Minute)
 		defer cancel()
+		var stop func()
+		ctx, _, stop = s.whileAdmitted(c, ctx)
+		defer stop()
 	}
 	var wg sync.WaitGroup
 	for _, pod := range pods.Items {
@@ -323,6 +326,9 @@ func (s *Server) buildLogs(c *gin.Context) {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, 30*time.Minute)
 		defer cancel()
+		var stop func()
+		ctx, _, stop = s.whileAdmitted(c, ctx)
+		defer stop()
 	}
 
 	// Wait for the pod when following (it is created a moment after the build).

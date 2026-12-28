@@ -153,6 +153,12 @@ type Deps struct {
 	// that sends a first owner's invitation once their workspace is ready.
 	// The platform itself is the inviter.
 	InviteBackground func(ctx context.Context, workspace, email, role string) (*InviteOutcome, error)
+	// BlockAccount blocks a person across the platform and ends what they
+	// have open (shpyrd-spec-010); false when they were blocked already.
+	// UnblockAccount lifts the block; store.ErrNotFound when there is none.
+	// The audit trail names the platform. Nil without a store.
+	BlockAccount   func(ctx context.Context, b store.AccountBlock) (*store.AccountBlock, bool, error)
+	UnblockAccount func(ctx context.Context, a store.Account, why string) error
 	// GateAdmits says whether a gate would let a visitor in now: the
 	// project's access in the gate's own workspace, the gate's rule
 	// elsewhere (RFC-0083). False for a gate that does not exist.

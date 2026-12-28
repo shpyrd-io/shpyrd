@@ -373,9 +373,12 @@ type Server struct {
 	shellIdle    time.Duration
 	// runPoll is how often a one-off instance is looked at while it
 	// starts or ends; short in tests.
-	runPoll    time.Duration
-	shellPing  time.Duration
-	shellProbe time.Duration
+	runPoll   time.Duration
+	shellPing time.Duration
+	// accessCheck is how often an open terminal or a followed log asks
+	// whether its person still has access.
+	accessCheck time.Duration
+	shellProbe  time.Duration
 	// shellLife ends the live sessions on shutdown, trail written.
 	shellLife *shellLifetime
 }
@@ -467,6 +470,7 @@ func newServer(k *kube.Client, opts Options, helmCfg *action.Configuration) (*Se
 	s.execRun = s.runKexec
 	s.shellIdle = shellIdleTimeout
 	s.shellPing = shellPingInterval
+	s.accessCheck = accessCheckEvery
 	s.shellProbe = shellProbeTimeout
 	s.shellMints = newRateLimiter(shellMintsPerMinute)
 	s.deployKeyMints = newRateLimiter(deployKeysPerMinute)
@@ -565,6 +569,8 @@ func (s *Server) deps() ext.Deps {
 	if s.store != nil {
 		d.Invite = s.inviteHook
 		d.InviteBackground = s.inviteBackgroundHook
+		d.BlockAccount = s.blockAccountHook
+		d.UnblockAccount = s.unblockAccountHook
 	}
 	return d
 }
@@ -814,6 +820,10 @@ func (s *Server) routes() error {
 	api.GET("/cluster/principals", console, s.require(authz.ClusterAdmin), s.consolePrincipals)
 	api.POST("/cluster/principals/:id/bind", console, s.require(authz.ClusterAdmin), s.bindPrincipal)
 	api.GET("/cluster/console-users", console, s.require(authz.ClusterAdmin), s.listConsoleUsers)
+	api.GET("/cluster/accounts", console, s.require(authz.ClusterAdmin), s.findAccounts)
+	api.GET("/cluster/account-blocks", console, s.require(authz.ClusterAdmin), s.listAccountBlocks)
+	api.POST("/cluster/account-blocks", console, s.require(authz.ClusterAdmin), s.blockAccount)
+	api.DELETE("/cluster/account-blocks/:id", console, s.require(authz.ClusterAdmin), s.unblockAccount)
 	api.POST("/cluster/console-users", console, s.require(authz.ClusterAdmin), s.addConsoleUser)
 	api.DELETE("/cluster/console-users/:email", console, s.require(authz.ClusterAdmin), s.removeConsoleUser)
 	if !s.hasCapability("workspaces") {
