@@ -223,7 +223,9 @@ func TestProjectArchiveCarriesBucketsByReference(t *testing.T) {
 func TestProjectRestoreRebindsBucketsByReference(t *testing.T) {
 	ctx := context.Background()
 	app := &shpyrdv1.App{ObjectMeta: metav1.ObjectMeta{Name: "shop", Namespace: "app-acme-shop", Labels: project.NamespaceLabels("acme", "shop")}, Spec: shpyrdv1.AppSpec{Slug: "shop", Image: "ghcr.io/o/shop@sha256:" + strings.Repeat("a", 64)}}
-	s, cr := newTestServer(t, nil, []client.Object{app})
+	source := &shpyrdv1.ObjectBucket{ObjectMeta: metav1.ObjectMeta{Name: "uploads", Namespace: "app-shop", Labels: map[string]string{shpyrdv1.LabelProject: "shop"}}}
+	s, cr := newTestServer(t, nil, []client.Object{app, source,
+		scopeNamespace("app-acme-shop", "acme", "shop"), scopeNamespace("app-shop", "acme", "first-shop")})
 	s.opts.Vars = func(key string) string { return map[string]string{install.VarGatewayBucket: "shpyrd-objects"}[key] }
 	cap := resource.MustParse("1Gi")
 	m := &projectArchiveMetadata{Name: "shop", Spec: shpyrdv1.AppSpec{Image: app.Spec.Image, Bindings: []shpyrdv1.Binding{{Kind: "ObjectBucket", Name: "uploads", Prefix: "AWS"}}}, Buckets: []archivedBucket{{Name: "uploads", Spec: shpyrdv1.ObjectBucketSpec{MaxBytes: &cap}, Logical: objectstore.LogicalBucketName("app-shop", "uploads")}}}
@@ -243,6 +245,9 @@ func TestProjectRestoreRebindsBucketsByReference(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	if c, rec := scopeContext(); !s.vetArchiveBuckets(c, app, m) {
+		t.Fatalf("a bucket of the same workspace: %s", rec.Body.String())
+	}
 	op := &projectArchiveOperation{ID: "op-1", Kind: "restore", Original: *original}
 	if err := s.createArchiveResources(ctx, app, op, m); err != nil {
 		t.Fatal(err)
@@ -258,6 +263,10 @@ func TestProjectRestoreRebindsBucketsByReference(t *testing.T) {
 		t.Errorf("created = %v", op.CreatedBuckets)
 	}
 	// The same namespace needs no alias: the objects are under its own name.
+	// The bucket was deleted since the export; the restore makes it again.
+	if err := cr.Delete(ctx, source); err != nil {
+		t.Fatal(err)
+	}
 	same := &shpyrdv1.App{ObjectMeta: metav1.ObjectMeta{Name: "shop", Namespace: "app-shop"}, Spec: shpyrdv1.AppSpec{Slug: "shop"}}
 	if err := cr.Create(ctx, same); err != nil {
 		t.Fatal(err)

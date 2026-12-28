@@ -25,6 +25,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	shpyrdv1 "github.com/shpyrd-io/shpyrd/api/v1alpha1"
+	"github.com/shpyrd-io/shpyrd/pkg/bucketscope"
 	"github.com/shpyrd-io/shpyrd/pkg/install"
 	"github.com/shpyrd-io/shpyrd/pkg/project"
 	"github.com/shpyrd-io/shpyrd/pkg/projectarchive"
@@ -60,7 +61,7 @@ const archiveFilesCap = 5 << 30
 // bucketReferenceNote is what the report says about a bucket carried by
 // reference.
 func bucketReferenceNote(name string) string {
-	return fmt.Sprintf("bucket %s travels by reference: its files stay in the store and a restore in this cluster finds them; export with files to carry them in the archive", name)
+	return fmt.Sprintf("bucket %s travels by reference: its files stay in the store, and a restore in this workspace finds them while this bucket exists; export with files to carry them in the archive", name)
 }
 
 // carried says whether the archive holds the database's data: a dedicated
@@ -87,6 +88,11 @@ type projectArchiveMetadata struct {
 	Buckets       []archivedBucket              `json:"buckets,omitempty"`
 	Images        map[string]ocispec.Descriptor `json:"images,omitempty"`
 	SourceEntry   string                        `json:"sourceEntry,omitempty"`
+
+	// aliases are the logical buckets of others that this restore may
+	// serve, as vetArchiveBuckets judged them, each with the one its files
+	// are in; never read from an archive.
+	aliases map[string]string
 }
 
 func (s *Server) projectArchiveMetadata(ctx context.Context, app *shpyrdv1.App) (*projectArchiveMetadata, error) {
@@ -141,12 +147,13 @@ func (s *Server) projectMetadata(ctx context.Context, app *shpyrdv1.App, portabl
 	}
 	for i := range buckets.Items {
 		b := &buckets.Items[i]
-		if databaseBackupsBucket(b) || b.PlatformBucket() || !b.DeletionTimestamp.IsZero() {
+		if bucketscope.Platform(b) || !b.DeletionTimestamp.IsZero() {
 			continue
 		}
 		spec := *b.Spec.DeepCopy()
 		spec.Alias, spec.SecretName = "", ""
-		m.Buckets = append(m.Buckets, archivedBucket{Name: b.Name, Spec: spec, Logical: b.Status.Bucket})
+		// Where the files are: a bucket a restore made serves another's.
+		m.Buckets = append(m.Buckets, archivedBucket{Name: b.Name, Spec: spec, Logical: firstNonEmpty(b.Spec.Alias, b.Status.Bucket)})
 	}
 	if portable {
 		// Refuse an incomplete export rather than implying that unsupported
@@ -163,23 +170,6 @@ func (s *Server) projectMetadata(ctx context.Context, app *shpyrdv1.App, portabl
 	sort.Slice(m.Databases, func(i, j int) bool { return m.Databases[i].Name < m.Databases[j].Name })
 	sort.Slice(m.Buckets, func(i, j int) bool { return m.Buckets[i].Name < m.Buckets[j].Name })
 	return m, nil
-}
-
-// databaseBackupsBucket reports whether the platform made this bucket for
-// one of the project's databases: the "<db>-backups" bucket of RFC-0038,
-// which the Postgres controller creates with itself as the controller owner.
-// Its contents are the database's own archive, kept or dropped with the
-// database, so it holds nothing a project archive would have to carry; only
-// buckets the project created itself do. The owner reference is the
-// criterion because the controller always sets it and nothing a project
-// does can give its own bucket a database for an owner.
-func databaseBackupsBucket(b *shpyrdv1.ObjectBucket) bool {
-	for _, o := range b.OwnerReferences {
-		if o.Kind == "Postgres" && strings.HasPrefix(o.APIVersion, shpyrdv1.GroupVersion.Group+"/") {
-			return true
-		}
-	}
-	return false
 }
 
 func (s *Server) archiveRepository(ctx context.Context, reference string) (*remote.Repository, string, error) {

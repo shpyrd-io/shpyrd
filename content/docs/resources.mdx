@@ -144,7 +144,7 @@ On shpyrd cloud a bucket is also reachable from outside the cluster, for a brows
 
 Not a disk: an app cannot open a file on it, there is no rename and no locking. SQLite, a tool's state or anything that needs a file system goes on a [volume](#volumes). Not versioned: a bucket keeps one version of each object; the platform's own undo is the week above.
 
-A bucket travels with the project's archive by reference: the archive names it, and a restore on the same platform finds the files where they are; tick the archive's option to carry the files too (up to 5 GB together), for a backup before destroying the project or a move to another platform.
+A bucket travels with the project's archive by reference: the archive names it, and a restore on the same platform finds the files where they are, as long as the bucket still exists in a project of the same workspace that you administer; tick the archive's option to carry the files too (up to 5 GB together), for a backup before destroying the project or a move to another platform.
 
 ## Attaching resources
 
