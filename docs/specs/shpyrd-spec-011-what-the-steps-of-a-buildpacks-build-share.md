@@ -41,7 +41,7 @@ rebase too.
 ## A pod with other steps
 
 The webhook knows the steps of the kpack version the platform installs. A
-build pod is refused, with a message, when one of the five steps is missing
+build pod is refused, and its build ends with the message, when one of the five steps is missing
 or repeated, or when a step names the analysis in a way the webhook does not
 expect. It never runs as it came. A pod without a `build` step, such as
 kpack's rebase, has no analysis and is not refused.

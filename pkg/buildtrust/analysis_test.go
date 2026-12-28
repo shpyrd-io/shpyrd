@@ -12,6 +12,7 @@ import (
 
 	admissionv1 "k8s.io/api/admission/v1"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 )
 
@@ -161,7 +162,8 @@ func TestABuildPodWithUnknownStepsIsRefused(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
 		t.Fatal(err)
 	}
-	if out.Response == nil || out.Response.Allowed || out.Response.Patch != nil || out.Response.Result == nil || !strings.Contains(out.Response.Result.Message, "does not run") {
+	// Invalid is what ends the build with the message.
+	if out.Response == nil || out.Response.Allowed || out.Response.Patch != nil || out.Response.Result == nil || out.Response.Result.Reason != metav1.StatusReasonInvalid || !strings.Contains(out.Response.Result.Message, "does not run") {
 		t.Errorf("response = %+v", out.Response)
 	}
 }

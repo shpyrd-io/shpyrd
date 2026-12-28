@@ -165,7 +165,9 @@ func (s *Server) serveBuildPod(w http.ResponseWriter, r *http.Request) {
 		resp.Result = &metav1.Status{Message: "decode pod: " + err.Error(), Code: http.StatusBadRequest}
 		resp.Allowed = false
 	} else if patch, err := Patch(&pod, s.opts.Bundle); err != nil {
-		resp.Result = &metav1.Status{Message: err.Error(), Code: http.StatusForbidden}
+		// Invalid, not forbidden: kpack then ends the build with this message
+		// instead of asking for the same pod for ever.
+		resp.Result = &metav1.Status{Message: err.Error(), Code: http.StatusUnprocessableEntity, Reason: metav1.StatusReasonInvalid}
 		resp.Allowed = false
 		s.log.Error("build pod refused", "namespace", review.Request.Namespace, "pod", pod.Name, "err", err.Error())
 	} else if len(patch) > 0 {
