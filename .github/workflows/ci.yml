@@ -293,11 +293,11 @@ jobs:
             echo "$1 asks for the images of $2: $got"
             [ "$got" = "$3" ] || { echo "::error::expected $3"; exit 1; }
           done
-          # Writing too, and taking a layer from another project's images.
-          upload() { printf 'user = "%s"\n' "$(credential "$1")" | curl -sk -K - -X POST -o /dev/null -w '%{http_code}' "https://127.0.0.1:15443/v2/$(repository "$2")/blobs/uploads/$3"; }
+          # Writing too.
+          upload() { printf 'user = "%s"\n' "$(credential "$1")" | curl -sk -K - -X POST -o /dev/null -w '%{http_code}' "https://127.0.0.1:15443/v2/$(repository "$2")/blobs/uploads/"; }
           for want in "hello-world hello-world 202" "hello-world api 403"; do
             set -- $want
-            got=$(upload "$1" "$2" "")
+            got=$(upload "$1" "$2")
             echo "$1 uploads to the images of $2: $got"
             [ "$got" = "$3" ] || { echo "::error::expected $3"; exit 1; }
           done

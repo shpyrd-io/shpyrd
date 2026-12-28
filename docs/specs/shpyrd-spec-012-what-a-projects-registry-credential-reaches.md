@@ -81,6 +81,9 @@ read, has no credential until the operator settles it.
   key ends it.
 - An app that ran an image outside its project's repositories before this
   rule goes on running. A new instance of it cannot pull that image.
+- A project whose Secret was deleted, or that is restored from a backup, has
+  no credential for a registry the platform used before. It has to be
+  deployed again to run an image that is only there.
 - When the gate is taken out, a project's credential stops working until its
   Secret is written again, a moment later.
 
@@ -101,10 +104,12 @@ image that has it:
 | ---------------- | -------- |
 | not named, and the CLI is a release | installed |
 | not named, and the CLI is a development build | left out: it installs the released server |
-| named: a release of shpyrd, as new as the CLI or newer | installed |
-| named: an older release, or a release named to a development build | left out |
-| named: any other image | installed; it has to be built from a version that has the gate |
+| named: the public image, tagged as a release as new as the CLI or newer | installed |
+| named: the public image in any other way (older, by digest alone, `latest`), or to a development build | left out |
+| named: an image of the operator's own | installed; it has to be built from a version that has the gate |
 
 A cluster that has the gate keeps it, with the image it runs, when an
-install would leave it out for one of these reasons. Only
-`SHPYRD_REGISTRY_GATE=false` takes it out.
+install would leave it out for one of these reasons. To give it another
+image, name one in `SHPYRD_REGISTRY_GATE_IMAGE` for that run. Only
+`SHPYRD_REGISTRY_GATE=false` takes it out, and it stays out until the
+setting is `true` or empty again.

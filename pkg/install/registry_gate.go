@@ -18,20 +18,20 @@ import (
 const registryGateContainer = "gate"
 
 // serverImageHasGate says the server image this run installs is known to
-// have the gate. A release has the one of its own version, or of a later
-// one; an image of the operator's own is theirs to know.
+// have the gate: of the project's own images, one tagged as a release as
+// new as this CLI. An image of the operator's own is theirs to know.
 func serverImageHasGate(vars map[string]string) bool {
 	release := releaseTagRe.MatchString(vars[VarVersion])
 	image := vars[VarServerImage]
 	if image == "" {
 		return release
 	}
-	tag, public := strings.CutPrefix(image, ServerImageRepo+":")
-	tag, _, _ = strings.Cut(tag, "@")
-	if !public || !releaseTagRe.MatchString(tag) {
+	rest, public := strings.CutPrefix(image, ServerImageRepo)
+	if !public || rest != "" && rest[0] != ':' && rest[0] != '@' {
 		return true
 	}
-	if !release {
+	tag, _, _ := strings.Cut(strings.TrimPrefix(rest, ":"), "@")
+	if !release || !releaseTagRe.MatchString(tag) {
 		return false
 	}
 	named, err := version.ParseSemantic(tag)

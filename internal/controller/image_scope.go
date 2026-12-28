@@ -34,6 +34,10 @@ const (
 	conditionRollback = "Rollback"
 )
 
+// errScopeUnread is a record of another namespace that cannot be read: these
+// repositories may be that one's. It says nothing against this project.
+var errScopeUnread = errors.New("this project's image repositories cannot be recorded now: contact the platform operator")
+
 var errScopeRecorded = errors.New("this project's image repositories are recorded for another project: contact the platform operator")
 
 // ownRecord is the record of the App's own repositories as its labels give
@@ -84,7 +88,11 @@ func (r *AppReconciler) imageScope(ctx context.Context, app *shpyrdv1.App) (imag
 			continue
 		}
 		if v, ok := other.Annotations[imagescope.AnnotationRepositories]; ok {
-			if o, err := imagescope.Decode(v); err != nil || o.Overlaps(rec) {
+			o, err := imagescope.Decode(v)
+			if err != nil {
+				return scope, errScopeUnread
+			}
+			if o.Overlaps(rec) {
 				return scope, errScopeRecorded
 			}
 		}

@@ -338,7 +338,7 @@ func derivedVars(vars map[string]string, exts []ExtensionComponent) map[string]s
 		out[VarForwardedHeaders] = "true"
 	}
 	if vars[VarRegistryGate] == "" {
-		out[VarRegistryGate] = strconv.FormatBool(vars[VarRegistryIP] != "" && serverImageHasGate(vars))
+		out[VarRegistryGate] = strconv.FormatBool(vars[VarRegistryIP] != "" && (vars[VarRegistryGateImage] != "" || serverImageHasGate(vars)))
 	}
 	if vars[VarServerImage] == "" {
 		out[VarServerImage] = DefaultServerImage(vars[VarVersion])

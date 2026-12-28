@@ -33,6 +33,10 @@ func TestTheGateNeedsAServerImageThatHasIt(t *testing.T) {
 		"a later release's":            {map[string]string{VarVersion: "v1.9.0", VarServerImage: ServerImageRepo + ":v1.10.0@sha256:0"}, "true"},
 		"an earlier release's":         {map[string]string{VarVersion: "v1.10.0", VarServerImage: ServerImageRepo + ":v1.9.0"}, "false"},
 		"a release's, by a dev build":  {map[string]string{VarVersion: "dev", VarServerImage: ServerImageRepo + ":v1.9.0"}, "false"},
+		"a release's, by digest":       {map[string]string{VarVersion: "v1.9.0", VarServerImage: ServerImageRepo + "@sha256:0"}, "false"},
+		"the latest release's":         {map[string]string{VarVersion: "v1.9.0", VarServerImage: ServerImageRepo + ":latest"}, "false"},
+		"a neighbour's name":           {map[string]string{VarVersion: "v1.9.0", VarServerImage: ServerImageRepo + "-mine:v1.0.0"}, "true"},
+		"an image for the gate":        {map[string]string{VarVersion: "dev", VarRegistryGateImage: "server:fixed"}, "true"},
 		"the operator's own":           {map[string]string{VarVersion: "v1.9.0", VarServerImage: "registry.example/server:v1.0.0"}, "true"},
 		"turned off":                   {map[string]string{VarVersion: "v1.9.0", VarRegistryGate: "false"}, "false"},
 		"another registry":             {map[string]string{VarVersion: "v1.9.0", VarRegistryIP: ""}, "false"},
@@ -67,6 +71,7 @@ func TestAGateIsNotTakenOutForTheLackOfAnImage(t *testing.T) {
 		"no gate":         {nil, bare, ""},
 		"no registry yet": {nil, nil, ""},
 		"told to":         {map[string]string{VarRegistryGate: "false"}, gated, ""},
+		"a gate's image":  {map[string]string{VarRegistryGateImage: "server:fixed"}, gated, "server:fixed"},
 		"with an image":   {map[string]string{VarServerImage: "server:new"}, gated, "server:new"},
 	} {
 		vars := mergeVars(map[string]string{VarDomain: "example.test"}, tc.vars)
@@ -118,6 +123,20 @@ func TestAnInstallThatCannotReadTheRegistryStops(t *testing.T) {
 	eng.kube = &kube.Client{Kube: cs}
 	if err := eng.Apply(t.Context()); err == nil || !strings.Contains(err.Error(), "read the registry: no answer") {
 		t.Errorf("Apply: %v", err)
+	}
+}
+
+// What an operator says of the gate holds in the runs after: every profile
+// has the setting, which is what the install record keeps.
+func TestTheGateSettingIsRecorded(t *testing.T) {
+	for _, profile := range []string{"aws", "local", "oci"} {
+		eng, err := New(nil, Options{Profile: profile, Version: "v1.9.0", Vars: map[string]string{VarDomain: "example.test", VarRegistryGate: "false"}, Reporter: &quiet{}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := eng.overrides()[VarRegistryGate]; got != "false" {
+			t.Errorf("%s: recorded %q", profile, got)
+		}
 	}
 }
 
