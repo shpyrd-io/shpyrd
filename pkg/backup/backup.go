@@ -16,15 +16,19 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"filippo.io/age"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	utiljson "k8s.io/apimachinery/pkg/util/json"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 	"sigs.k8s.io/yaml"
@@ -36,6 +40,9 @@ import (
 
 // FormatVersion of the archive layout.
 const FormatVersion = 1
+
+// sourceDigest is the name the source store keeps an archive under.
+var sourceDigest = regexp.MustCompile(`^[a-f0-9]{64}$`)
 
 // Manifest describes an archive.
 type Manifest struct {
@@ -49,8 +56,8 @@ type Manifest struct {
 	Objects       int       `json:"objects"`
 	Sources       int       `json:"sources"`
 	// MissingSources are the archives an app builds from that are not in the
-	// backup: the platform's store no longer has them, or the digest cannot be
-	// part of an address.
+	// backup, as the app names them: the platform's store no longer has them,
+	// or the digest is not a SHA-256 in lowercase hex.
 	MissingSources []string `json:"missingSources,omitempty"`
 }
 
@@ -312,35 +319,37 @@ func (e *Exporter) Export(ctx context.Context, w io.Writer) (*Manifest, error) {
 	sort.Strings(man.Projects)
 
 	// Source archives builds run from: content-addressed, fetched from the
-	// server the way kpack fetches them. One that is gone, or whose digest
-	// cannot be part of an address, is said in the manifest, and does not cost
-	// everyone the backup; when more than one is gone and none can be had, it
-	// is the store that does not answer, and the export fails. An app may
-	// build from an archive elsewhere, which is not the platform's to keep.
-	unaddressable := 0 // listed as missing, but never asked of the store
+	// server the way kpack fetches them. One that is gone, or whose digest is
+	// not one, is said in the manifest, and does not cost everyone the backup;
+	// when more than one is gone and none can be had, it is the store that
+	// does not answer, and the export fails. An app may build from an archive
+	// elsewhere, which is not the platform's to keep.
+	unasked := 0 // listed as missing without asking the store
 	if e.SourceBase != "" {
+		base := strings.TrimRight(e.SourceBase, "/")
+		if _, err := url.Parse(base); err != nil {
+			return nil, fmt.Errorf("source server address %q cannot be parsed", e.SourceBase)
+		}
 		httpc := e.HTTP
 		if httpc == nil {
 			httpc = &http.Client{Timeout: 2 * time.Minute}
 		}
-		base := strings.TrimRight(e.SourceBase, "/")
 		for sha, sourceURL := range sources {
+			if !sourceDigest.MatchString(sha) {
+				if !elsewhere[sha] {
+					man.MissingSources = append(man.MissingSources, sha)
+					unasked++
+				}
+				continue
+			}
 			sourceQuery := ""
 			if u, err := url.Parse(sourceURL); err == nil && u.RawQuery != "" {
 				sourceQuery = "?" + u.RawQuery
 			}
 			req, err := http.NewRequestWithContext(ctx, "GET", base+"/api/sources/"+sha+".tgz"+sourceQuery, nil)
 			if err != nil {
-				// A server address that is wrong by itself is not the digest's
-				// doing.
-				if _, baseErr := url.Parse(base); baseErr != nil {
-					return nil, fmt.Errorf("source server address: %w", baseErr)
-				}
-				if !elsewhere[sha] {
-					man.MissingSources = append(man.MissingSources, sha)
-					unaddressable++
-				}
-				continue
+				// The error quotes the whole address, its query included.
+				return nil, fmt.Errorf("source %s: no request can be made to %q", sha, e.SourceBase)
 			}
 			resp, err := httpc.Do(req)
 			if err != nil {
@@ -367,7 +376,7 @@ func (e *Exporter) Export(ctx context.Context, w io.Writer) (*Manifest, error) {
 	}
 
 	sort.Strings(man.MissingSources)
-	if gone := len(man.MissingSources) - unaddressable; man.Sources == 0 && gone > 1 {
+	if gone := len(man.MissingSources) - unasked; man.Sources == 0 && gone > 1 {
 		return nil, fmt.Errorf("the source store has none of the %d archives the projects build from", gone)
 	}
 
@@ -430,14 +439,103 @@ func backupWorthy(name string) bool {
 	return true
 }
 
-// toYAML is yaml.Marshal for a value that may hold a DEL character: JSON
-// leaves it as it is, and YAML reads it only escaped.
-func toYAML(v interface{}) ([]byte, error) {
-	j, err := json.Marshal(v)
+// toYAML writes an object as a YAML document that reads back as it is,
+// whatever its strings hold: maps and lists one entry per line, every string
+// quoted on its own line with what YAML does not take as it is escaped.
+func toYAML(object map[string]interface{}) ([]byte, error) {
+	j, err := json.Marshal(object)
 	if err != nil {
 		return nil, err
 	}
-	return yaml.JSONToYAML(bytes.ReplaceAll(j, []byte{0x7f}, []byte(`\u007f`)))
+	// Only maps, lists and scalars from here on.
+	var v map[string]interface{}
+	if err := utiljson.Unmarshal(j, &v); err != nil {
+		return nil, err
+	}
+	var buf bytes.Buffer
+	if err := writeYAML(&buf, v, ""); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+// plainKey is a map key YAML reads as that same string without quotes;
+// wordKey are the ones among them it reads as something else.
+var (
+	plainKey = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9._/-]{0,500}$`)
+	wordKey  = regexp.MustCompile(`(?i)^(y|n|yes|no|on|off|true|false|null)$`)
+)
+
+// writeYAML writes a non-empty map or list in block style.
+func writeYAML(buf *bytes.Buffer, v interface{}, indent string) error {
+	entry := func(head string, value interface{}) error {
+		buf.WriteString(indent + head)
+		m, isMap := value.(map[string]interface{})
+		l, isList := value.([]interface{})
+		if isMap && len(m) > 0 || isList && len(l) > 0 {
+			buf.WriteByte('\n')
+			return writeYAML(buf, value, indent+"  ")
+		}
+		s, err := scalarYAML(value)
+		if err != nil {
+			return err
+		}
+		buf.WriteString(" " + s + "\n")
+		return nil
+	}
+	switch v := v.(type) {
+	case map[string]interface{}:
+		keys := make([]string, 0, len(v))
+		for k := range v {
+			keys = append(keys, k)
+		}
+		slices.Sort(keys)
+		for _, k := range keys {
+			key := k
+			if !plainKey.MatchString(k) || wordKey.MatchString(k) {
+				var err error
+				if key, err = scalarYAML(k); err != nil {
+					return err
+				}
+			}
+			head := key + ":"
+			// YAML takes a key of more than 1024 characters only marked.
+			if utf8.RuneCountInString(key) > 1000 {
+				buf.WriteString(indent + "? " + key + "\n")
+				head = ":"
+			}
+			if err := entry(head, v[k]); err != nil {
+				return err
+			}
+		}
+	case []interface{}:
+		for _, item := range v {
+			if err := entry("-", item); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// scalarYAML is the JSON form of a scalar or an empty map or list, which is
+// also YAML once the characters JSON leaves raw and YAML does not are escaped.
+func scalarYAML(v interface{}) (string, error) {
+	var j bytes.Buffer
+	enc := json.NewEncoder(&j)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return "", err
+	}
+	var out strings.Builder
+	for _, r := range strings.TrimSuffix(j.String(), "\n") {
+		if r >= 0x7f && r <= 0x9f || r == 0xfeff || r == 0xfffe || r == 0xffff {
+			fmt.Fprintf(&out, `\u%04x`, r)
+			continue
+		}
+		out.WriteRune(r)
+	}
+	return out.String(), nil
 }
 
 // clean strips what does not survive a move between clusters.
@@ -542,7 +640,12 @@ func (a *Archive) Objects(path string) ([]unstructured.Unstructured, error) {
 			continue
 		}
 		u := unstructured.Unstructured{}
-		if err := yaml.Unmarshal([]byte(doc), &u.Object); err != nil {
+		j, err := yaml.YAMLToJSON([]byte(doc))
+		if err == nil {
+			// Whole numbers stay whole, as the cluster holds them.
+			err = utiljson.Unmarshal(j, &u.Object)
+		}
+		if err != nil {
 			return nil, fmt.Errorf("%s: %w", path, err)
 		}
 		if u.GetKind() != "" {
