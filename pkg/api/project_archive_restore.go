@@ -269,8 +269,10 @@ func (s *Server) createArchiveResources(ctx context.Context, app *shpyrdv1.App, 
 			return err
 		}
 		alias := s.archiveAlias(app, b)
-		if alias != "" && !m.aliases[alias] {
-			return errArchiveBucket(b.Name)
+		if alias != "" {
+			if alias = m.aliases[alias]; alias == "" {
+				return errArchiveBucket(b.Name)
+			}
 		}
 		op.CreatedBuckets = append(op.CreatedBuckets, b.Name)
 		if err := s.saveProjectArchive(ctx, app.Namespace, op); err != nil {

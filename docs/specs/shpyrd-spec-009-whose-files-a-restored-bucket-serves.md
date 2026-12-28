@@ -32,6 +32,11 @@ One function, `bucketscope.Source`, finds the bucket and applies the rule.
 The API and the controller both call it. What an archive says of a bucket
 is only the name to look for.
 
+A bucket that serves another's files has none of its own. An export of its
+project names the bucket the files are in, and a restore of an older export
+finds it; both buckets are judged. The controller refuses an alias to a
+bucket that has one.
+
 The person restoring must also be able to administer the project that holds
 the bucket: the action an export of it asks for.
 

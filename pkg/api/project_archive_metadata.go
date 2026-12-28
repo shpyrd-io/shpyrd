@@ -90,8 +90,9 @@ type projectArchiveMetadata struct {
 	SourceEntry   string                        `json:"sourceEntry,omitempty"`
 
 	// aliases are the logical buckets of others that this restore may
-	// serve, as vetArchiveBuckets judged them; never read from an archive.
-	aliases map[string]bool
+	// serve, as vetArchiveBuckets judged them, each with the one its files
+	// are in; never read from an archive.
+	aliases map[string]string
 }
 
 func (s *Server) projectArchiveMetadata(ctx context.Context, app *shpyrdv1.App) (*projectArchiveMetadata, error) {
@@ -151,7 +152,8 @@ func (s *Server) projectMetadata(ctx context.Context, app *shpyrdv1.App, portabl
 		}
 		spec := *b.Spec.DeepCopy()
 		spec.Alias, spec.SecretName = "", ""
-		m.Buckets = append(m.Buckets, archivedBucket{Name: b.Name, Spec: spec, Logical: b.Status.Bucket})
+		// Where the files are: a bucket a restore made serves another's.
+		m.Buckets = append(m.Buckets, archivedBucket{Name: b.Name, Spec: spec, Logical: firstNonEmpty(b.Spec.Alias, b.Status.Bucket)})
 	}
 	if portable {
 		// Refuse an incomplete export rather than implying that unsupported

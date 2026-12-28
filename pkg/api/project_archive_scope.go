@@ -50,7 +50,7 @@ func (s *Server) archiveAlias(app *shpyrdv1.App, b archivedBucket) string {
 func (s *Server) vetArchiveBuckets(c *gin.Context, app *shpyrdv1.App, m *projectArchiveMetadata) bool {
 	ctx := c.Request.Context()
 	for _, b := range m.Buckets {
-		alias := s.archiveAlias(app, b)
+		alias, serves := s.archiveAlias(app, b), ""
 		// A bucket the project already has is kept as it is, when it is
 		// the project's.
 		kept := &shpyrdv1.ObjectBucket{}
@@ -63,7 +63,7 @@ func (s *Server) vetArchiveBuckets(c *gin.Context, app *shpyrdv1.App, m *project
 		case apierrors.IsNotFound(err) && alias == "":
 			continue
 		case apierrors.IsNotFound(err):
-			err = s.vetArchiveBucket(c, app, alias)
+			serves, err = s.vetArchiveBucket(c, app, alias)
 		}
 		if refused, ok := bucketscope.IsRefused(err); ok {
 			s.log.Warn("restore refused: the archive names a bucket this project may not serve", "namespace", app.Namespace, "bucket", b.Name, "reason", refused.Reason)
@@ -77,27 +77,39 @@ func (s *Server) vetArchiveBuckets(c *gin.Context, app *shpyrdv1.App, m *project
 			return false
 		}
 		if m.aliases == nil {
-			m.aliases = map[string]bool{}
+			m.aliases = map[string]string{}
 		}
-		m.aliases[alias] = true
+		m.aliases[alias] = serves
 	}
 	return true
 }
 
-func (s *Server) vetArchiveBucket(c *gin.Context, app *shpyrdv1.App, logical string) error {
+// vetArchiveBucket judges one bucket the archive names and answers the
+// bucket its files are in: that one, or the one it serves itself, judged the
+// same.
+func (s *Server) vetArchiveBucket(c *gin.Context, app *shpyrdv1.App, logical string) (string, error) {
 	ctx := c.Request.Context()
-	source, err := bucketscope.Source(ctx, s.apps, app.Namespace, logical, s.defaultSlug(ctx))
-	if err != nil {
-		return err
+	for range 2 {
+		source, err := bucketscope.Source(ctx, s.apps, app.Namespace, logical, s.defaultSlug(ctx))
+		var serves *bucketscope.Serves
+		if errors.As(err, &serves) {
+			source = serves.Bucket
+		} else if err != nil {
+			return "", err
+		}
+		ok, err := s.administersNamespace(ctx, c, source.Namespace)
+		if err != nil {
+			return "", err
+		}
+		if !ok {
+			return "", &bucketscope.Refused{Reason: "the person does not administer the bucket's project"}
+		}
+		if serves == nil {
+			return logical, nil
+		}
+		logical = source.Spec.Alias
 	}
-	ok, err := s.administersNamespace(ctx, c, source.Namespace)
-	if err != nil {
-		return err
-	}
-	if !ok {
-		return &bucketscope.Refused{Reason: "the person does not administer the bucket's project"}
-	}
-	return nil
+	return "", &bucketscope.Refused{Reason: "the bucket serves one that serves another"}
 }
 
 // administersNamespace says whether the caller may do to the namespace's

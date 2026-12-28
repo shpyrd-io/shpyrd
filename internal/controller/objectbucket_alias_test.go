@@ -46,7 +46,8 @@ func TestAnAliasIsJudgedBeforeTheStoreHearsOfIt(t *testing.T) {
 		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "admin", Namespace: "shpyrd-system"}, Data: map[string][]byte{"adminToken": []byte("tok")}},
 		ns("app-shop", "acme"), ns("app-copy", "acme"), ns("app-other", "other"),
 		bucket("app-shop", "uploads", ""), backups, bucket("app-other", "uploads", ""),
-		bucket("app-copy", "good", good),
+		bucket("app-copy", "good", good), bucket("app-shop", "serves", good),
+		bucket("app-copy", "second-hand", objectstore.LogicalBucketName("app-shop", "serves")),
 		bucket("app-copy", "foreign", objectstore.LogicalBucketName("app-other", "uploads")),
 		bucket("app-copy", "backups", objectstore.LogicalBucketName("app-shop", "db-backups")),
 		bucket("app-copy", "relabelled", objectstore.LogicalBucketName("app-relabelled", "uploads")), relabelled, bucket("app-relabelled", "uploads", ""), stale,
@@ -69,7 +70,7 @@ func TestAnAliasIsJudgedBeforeTheStoreHearsOfIt(t *testing.T) {
 		}
 		return out
 	}
-	for _, name := range []string{"foreign", "backups", "nothing", "relabelled", "stale"} {
+	for _, name := range []string{"foreign", "backups", "nothing", "relabelled", "stale", "second-hand"} {
 		b := run(name)
 		if b.Status.Phase != shpyrdv1.BucketFailed || b.Status.Bucket == objectstore.LogicalBucketName(b.Namespace, b.Name) || !strings.Contains(b.Status.Message, "contact the platform operator") {
 			t.Errorf("%s: status = %+v", name, b.Status)

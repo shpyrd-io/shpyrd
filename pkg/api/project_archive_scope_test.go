@@ -306,6 +306,51 @@ func TestRestoreOfTheProjectsOwnBucketNeedsNoAlias(t *testing.T) {
 	}
 }
 
+// A bucket a restore made serves another's files and has none: an archive
+// that names it leads to the first one, which is judged as well.
+func TestRestoreFollowsABucketThatServesAnothers(t *testing.T) {
+	first := objectstore.LogicalBucketName("app-shop", "uploads")
+	for what, c := range map[string]struct {
+		alias string
+		want  int
+	}{
+		"of this workspace":   {first, http.StatusOK},
+		"of another":          {objectstore.LogicalBucketName("app-other", "uploads"), http.StatusConflict},
+		"one that serves too": {objectstore.LogicalBucketName("app-shop", "second"), http.StatusConflict},
+	} {
+		second, third := scopeBucket("app-shop", "second", "shop"), scopeBucket("app-shop", "third", "shop")
+		second.Spec.Alias, third.Spec.Alias = first, c.alias
+		s, cr := newTestServer(t, nil, append(bucketScopeObjects(), second, third))
+		onGateway(s)
+		rec := do(t, s, "POST", "/api/project-archives/copy/restore", bucketArchive(t, archivedBucket{Name: "uploads", Logical: objectstore.LogicalBucketName("app-shop", "third")}), true)
+		if rec.Code != c.want {
+			t.Fatalf("%s: %d %s", what, rec.Code, rec.Body)
+		}
+		if c.want != http.StatusOK {
+			untouched(t, cr, what)
+			continue
+		}
+		b := &shpyrdv1.ObjectBucket{}
+		if err := cr.Get(t.Context(), types.NamespacedName{Namespace: "app-copy", Name: "uploads"}, b); err != nil || b.Spec.Alias != first {
+			t.Errorf("%s: alias %q, %v", what, b.Spec.Alias, err)
+		}
+		// Its own export says where the files are.
+		app := &shpyrdv1.App{}
+		if err := cr.Get(t.Context(), types.NamespacedName{Namespace: "app-shop", Name: "shop"}, app); err != nil {
+			t.Fatal(err)
+		}
+		m, err := s.projectArchiveMetadata(t.Context(), app)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, b := range m.Buckets {
+			if b.Name == "third" && b.Logical != first {
+				t.Errorf("exported as %q, want %q", b.Logical, first)
+			}
+		}
+	}
+}
+
 func scopeContext() (*gin.Context, *httptest.ResponseRecorder) {
 	rec := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(rec)
@@ -347,7 +392,7 @@ func TestAliasIsWrittenOnlyWhenJudged(t *testing.T) {
 	}
 	// What was judged is not read from the archive.
 	var m projectArchiveMetadata
-	if err := json.Unmarshal([]byte(`{"aliases":{"x":true},"Aliases":{"x":true}}`), &m); err != nil || m.aliases != nil {
+	if err := json.Unmarshal([]byte(`{"aliases":{"x":"x"},"Aliases":{"x":"x"}}`), &m); err != nil || m.aliases != nil {
 		t.Errorf("aliases from an archive = %v, %v", m.aliases, err)
 	}
 }

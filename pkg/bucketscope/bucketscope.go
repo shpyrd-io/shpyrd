@@ -38,6 +38,14 @@ func IsRefused(err error) (*Refused, bool) {
 	return r, ok
 }
 
+// Serves says the logical bucket has no files of its own: it serves those
+// of the bucket its alias names, which is the one to ask for. To who does
+// not follow it, it is a refusal.
+type Serves struct{ Bucket *shpyrdv1.ObjectBucket }
+
+func (s *Serves) Error() string { return s.Unwrap().Error() }
+func (s *Serves) Unwrap() error { return &Refused{"the bucket serves another bucket's files"} }
+
 // DatabaseBackups reports whether the platform made this bucket for one of
 // the project's databases: the "<db>-backups" bucket of RFC-0038, which the
 // Postgres controller creates with itself as the controller owner. Its
@@ -93,6 +101,10 @@ func Source(ctx context.Context, r client.Reader, namespace, logical, defaultWor
 	}
 	if !from.same(to) {
 		return nil, &Refused{"the bucket is of another workspace"}
+	}
+	if source.Spec.Alias != "" {
+		// The store follows one alias, not two: the files are not here.
+		return nil, &Serves{source}
 	}
 	return source, nil
 }
