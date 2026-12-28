@@ -1,0 +1,500 @@
+{
+  "metadata": {
+    "name": "shop-build-2-build-pod",
+    "namespace": "app-shop",
+    "labels": {
+      "kpack.io/build": "shop-build-2"
+    },
+    "annotations": {
+      "sidecar.istio.io/inject": "false"
+    },
+    "ownerReferences": [
+      {
+        "apiVersion": "kpack.io/v1alpha2",
+        "kind": "Build",
+        "name": "shop-build-2",
+        "uid": "",
+        "controller": true,
+        "blockOwnerDeletion": true
+      }
+    ]
+  },
+  "spec": {
+    "volumes": [
+      {
+        "name": "layers-dir",
+        "emptyDir": {}
+      },
+      {
+        "name": "home-dir",
+        "emptyDir": {}
+      },
+      {
+        "name": "workspace-dir",
+        "emptyDir": {}
+      },
+      {
+        "name": "platform-dir",
+        "emptyDir": {}
+      },
+      {
+        "name": "report-dir",
+        "emptyDir": {}
+      },
+      {
+        "name": "network-wait-launcher-dir",
+        "emptyDir": {}
+      },
+      {
+        "name": "registry-source-pull-secrets-dir",
+        "emptyDir": {}
+      },
+      {
+        "name": "notary-dir",
+        "emptyDir": {}
+      }
+    ],
+    "initContainers": [
+      {
+        "name": "prepare",
+        "image": "build-init",
+        "command": [
+          "/cnb/process/build-init"
+        ],
+        "workingDir": "/workspace",
+        "env": [
+          {
+            "name": "BLOB_URL",
+            "value": "https://sources.example.test/a.tgz"
+          },
+          {
+            "name": "BLOB_STRIP_COMPONENTS",
+            "value": "0"
+          },
+          {
+            "name": "BLOB_AUTH",
+            "value": "false"
+          },
+          {
+            "name": "SOURCE_SUB_PATH"
+          },
+          {
+            "name": "PROJECT_DESCRIPTOR_PATH"
+          },
+          {
+            "name": "IMAGE_TAG",
+            "value": "registry.example.test/apps/w/shop"
+          },
+          {
+            "name": "RUN_IMAGE",
+            "value": "registry.example.test/shpyrd/builder@sha256:2222222222222222222222222222222222222222222222222222222222222222"
+          },
+          {
+            "name": "BUILDER_IMAGE",
+            "value": "registry.example.test/shpyrd/builder@sha256:1111111111111111111111111111111111111111111111111111111111111111"
+          },
+          {
+            "name": "BUILDER_NAME"
+          },
+          {
+            "name": "BUILDER_KIND"
+          },
+          {
+            "name": "DNS_PROBE_HOSTNAME",
+            "value": "registry.example.test"
+          },
+          {
+            "name": "BUILD_CHANGES"
+          },
+          {
+            "name": "INSECURE_SSH_TRUST_UNKNOWN_HOSTS",
+            "value": "false"
+          }
+        ],
+        "resources": {},
+        "volumeMounts": [
+          {
+            "name": "registry-source-pull-secrets-dir",
+            "readOnly": true,
+            "mountPath": "/registrySourcePullSecrets"
+          },
+          {
+            "name": "platform-dir",
+            "mountPath": "/platform"
+          },
+          {
+            "name": "workspace-dir",
+            "mountPath": "/workspace"
+          },
+          {
+            "name": "home-dir",
+            "mountPath": "/builder/home"
+          },
+          {
+            "name": "layers-dir",
+            "mountPath": "/projectMetadata"
+          }
+        ],
+        "imagePullPolicy": "IfNotPresent",
+        "securityContext": {
+          "capabilities": {
+            "drop": [
+              "ALL"
+            ]
+          },
+          "privileged": false,
+          "runAsNonRoot": true,
+          "allowPrivilegeEscalation": false,
+          "seccompProfile": {
+            "type": "RuntimeDefault"
+          }
+        }
+      },
+      {
+        "name": "analyze",
+        "image": "registry.example.test/shpyrd/builder@sha256:1111111111111111111111111111111111111111111111111111111111111111",
+        "command": [
+          "/cnb/lifecycle/analyzer"
+        ],
+        "args": [
+          "-layers=/layers",
+          "-analyzed=/layers/analyzed.toml",
+          "-run-image=registry.example.test/shpyrd/builder@sha256:2222222222222222222222222222222222222222222222222222222222222222",
+          "-cache-image=registry.example.test/build-cache/w/shop",
+          "-tag=registry.example.test/apps/w/shop:b2",
+          "-previous-image=registry.example.test/apps/w/shop@sha256:3333333333333333333333333333333333333333333333333333333333333333",
+          "registry.example.test/apps/w/shop"
+        ],
+        "env": [
+          {
+            "name": "HOME",
+            "value": "/builder/home"
+          },
+          {
+            "name": "CNB_PLATFORM_API",
+            "value": "0.9"
+          },
+          {
+            "name": "SERVICE_BINDING_ROOT",
+            "value": "/platform/bindings"
+          }
+        ],
+        "resources": {},
+        "volumeMounts": [
+          {
+            "name": "layers-dir",
+            "mountPath": "/layers"
+          },
+          {
+            "name": "workspace-dir",
+            "mountPath": "/workspace"
+          },
+          {
+            "name": "home-dir",
+            "mountPath": "/builder/home"
+          }
+        ],
+        "imagePullPolicy": "IfNotPresent",
+        "securityContext": {
+          "capabilities": {
+            "drop": [
+              "ALL"
+            ]
+          },
+          "privileged": false,
+          "runAsNonRoot": true,
+          "allowPrivilegeEscalation": false,
+          "seccompProfile": {
+            "type": "RuntimeDefault"
+          }
+        }
+      },
+      {
+        "name": "detect",
+        "image": "registry.example.test/shpyrd/builder@sha256:1111111111111111111111111111111111111111111111111111111111111111",
+        "command": [
+          "/cnb/lifecycle/detector"
+        ],
+        "args": [
+          "-app=/workspace",
+          "-group=/layers/group.toml",
+          "-plan=/layers/plan.toml"
+        ],
+        "env": [
+          {
+            "name": "CNB_PLATFORM_API",
+            "value": "0.9"
+          }
+        ],
+        "resources": {},
+        "volumeMounts": [
+          {
+            "name": "layers-dir",
+            "mountPath": "/layers"
+          },
+          {
+            "name": "platform-dir",
+            "mountPath": "/platform"
+          },
+          {
+            "name": "workspace-dir",
+            "mountPath": "/workspace"
+          }
+        ],
+        "imagePullPolicy": "IfNotPresent",
+        "securityContext": {
+          "capabilities": {
+            "drop": [
+              "ALL"
+            ]
+          },
+          "privileged": false,
+          "runAsNonRoot": true,
+          "allowPrivilegeEscalation": false,
+          "seccompProfile": {
+            "type": "RuntimeDefault"
+          }
+        }
+      },
+      {
+        "name": "restore",
+        "image": "registry.example.test/shpyrd/builder@sha256:1111111111111111111111111111111111111111111111111111111111111111",
+        "command": [
+          "/cnb/lifecycle/restorer"
+        ],
+        "args": [
+          "-group=/layers/group.toml",
+          "-layers=/layers",
+          "-cache-image=registry.example.test/build-cache/w/shop",
+          "-analyzed=/layers/analyzed.toml"
+        ],
+        "env": [
+          {
+            "name": "HOME",
+            "value": "/builder/home"
+          },
+          {
+            "name": "CNB_PLATFORM_API",
+            "value": "0.9"
+          }
+        ],
+        "resources": {},
+        "volumeMounts": [
+          {
+            "name": "layers-dir",
+            "mountPath": "/layers"
+          },
+          {
+            "name": "home-dir",
+            "mountPath": "/builder/home"
+          }
+        ],
+        "imagePullPolicy": "IfNotPresent",
+        "securityContext": {
+          "capabilities": {
+            "drop": [
+              "ALL"
+            ]
+          },
+          "privileged": false,
+          "runAsNonRoot": true,
+          "allowPrivilegeEscalation": false,
+          "seccompProfile": {
+            "type": "RuntimeDefault"
+          }
+        }
+      },
+      {
+        "name": "build",
+        "image": "registry.example.test/shpyrd/builder@sha256:1111111111111111111111111111111111111111111111111111111111111111",
+        "command": [
+          "/cnb/lifecycle/builder"
+        ],
+        "args": [
+          "-layers=/layers",
+          "-app=/workspace",
+          "-group=/layers/group.toml",
+          "-plan=/layers/plan.toml"
+        ],
+        "env": [
+          {
+            "name": "CNB_PLATFORM_API",
+            "value": "0.9"
+          },
+          {
+            "name": "SERVICE_BINDING_ROOT",
+            "value": "/platform/bindings"
+          }
+        ],
+        "resources": {},
+        "volumeMounts": [
+          {
+            "name": "layers-dir",
+            "mountPath": "/layers"
+          },
+          {
+            "name": "platform-dir",
+            "mountPath": "/platform"
+          },
+          {
+            "name": "workspace-dir",
+            "mountPath": "/workspace"
+          }
+        ],
+        "imagePullPolicy": "IfNotPresent",
+        "securityContext": {
+          "capabilities": {
+            "drop": [
+              "ALL"
+            ]
+          },
+          "privileged": false,
+          "runAsNonRoot": true,
+          "allowPrivilegeEscalation": false,
+          "seccompProfile": {
+            "type": "RuntimeDefault"
+          }
+        }
+      },
+      {
+        "name": "export",
+        "image": "registry.example.test/shpyrd/builder@sha256:1111111111111111111111111111111111111111111111111111111111111111",
+        "command": [
+          "/cnb/lifecycle/exporter"
+        ],
+        "args": [
+          "-layers=/layers",
+          "-app=/workspace",
+          "-group=/layers/group.toml",
+          "-analyzed=/layers/analyzed.toml",
+          "-project-metadata=/layers/project-metadata.toml",
+          "-cache-image=registry.example.test/build-cache/w/shop",
+          "-report=/var/report/report.toml",
+          "registry.example.test/apps/w/shop",
+          "registry.example.test/apps/w/shop:b2"
+        ],
+        "env": [
+          {
+            "name": "HOME",
+            "value": "/builder/home"
+          },
+          {
+            "name": "CNB_PLATFORM_API",
+            "value": "0.9"
+          },
+          {
+            "name": "CNB_RUN_IMAGE",
+            "value": "registry.example.test/shpyrd/builder@sha256:2222222222222222222222222222222222222222222222222222222222222222"
+          }
+        ],
+        "resources": {},
+        "volumeMounts": [
+          {
+            "name": "layers-dir",
+            "mountPath": "/layers"
+          },
+          {
+            "name": "workspace-dir",
+            "mountPath": "/workspace"
+          },
+          {
+            "name": "home-dir",
+            "mountPath": "/builder/home"
+          },
+          {
+            "name": "report-dir",
+            "mountPath": "/var/report"
+          }
+        ],
+        "imagePullPolicy": "IfNotPresent",
+        "securityContext": {
+          "capabilities": {
+            "drop": [
+              "ALL"
+            ]
+          },
+          "privileged": false,
+          "runAsNonRoot": true,
+          "allowPrivilegeEscalation": false,
+          "seccompProfile": {
+            "type": "RuntimeDefault"
+          }
+        }
+      }
+    ],
+    "containers": [
+      {
+        "name": "completion",
+        "image": "completion",
+        "command": [
+          "/cnb/process/completion"
+        ],
+        "args": [
+          "-cosign-annotations=buildTimestamp=00010101.000000",
+          "-cosign-annotations=buildNumber="
+        ],
+        "env": [
+          {
+            "name": "HOME",
+            "value": "/builder/home"
+          },
+          {
+            "name": "CACHE_TAG",
+            "value": "registry.example.test/build-cache/w/shop"
+          },
+          {
+            "name": "TERMINATION_MESSAGE_PATH",
+            "value": "/tmp/termination-log"
+          }
+        ],
+        "resources": {},
+        "volumeMounts": [
+          {
+            "name": "home-dir",
+            "mountPath": "/builder/home"
+          },
+          {
+            "name": "report-dir",
+            "mountPath": "/var/report"
+          },
+          {
+            "name": "notary-dir",
+            "readOnly": true,
+            "mountPath": "/var/notary/v1"
+          }
+        ],
+        "terminationMessagePath": "/tmp/termination-log",
+        "terminationMessagePolicy": "FallbackToLogsOnError",
+        "imagePullPolicy": "IfNotPresent",
+        "securityContext": {
+          "capabilities": {
+            "drop": [
+              "ALL"
+            ]
+          },
+          "privileged": false,
+          "runAsNonRoot": true,
+          "allowPrivilegeEscalation": false,
+          "seccompProfile": {
+            "type": "RuntimeDefault"
+          }
+        }
+      }
+    ],
+    "restartPolicy": "Never",
+    "nodeSelector": {
+      "kubernetes.io/arch": "amd64"
+    },
+    "serviceAccountName": "shpyrd-build",
+    "securityContext": {
+      "runAsUser": 1001,
+      "runAsGroup": 1000,
+      "runAsNonRoot": true,
+      "fsGroup": 1000,
+      "seccompProfile": {
+        "type": "RuntimeDefault"
+      }
+    }
+  },
+  "status": {}
+}
