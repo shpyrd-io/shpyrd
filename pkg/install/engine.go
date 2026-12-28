@@ -411,6 +411,9 @@ func (e *Engine) applyComponent(ctx context.Context, c *Component) error {
 		if err := e.ensureNamespace(ctx, c.Namespace); err != nil {
 			return err
 		}
+		if err := e.closePlatformDoor(ctx, c.Namespace); err != nil {
+			return err
+		}
 	}
 
 	if c.Helm != nil {
@@ -683,6 +686,7 @@ func (e *Engine) Export(ctx context.Context, dir string) error {
 	}
 	var files []string
 	n := 0
+	closed := map[string]bool{}
 	for _, rl := range e.profile.Runlevels {
 		for _, c := range e.selected(rl) {
 			var objs []*unstructured.Unstructured
@@ -691,6 +695,14 @@ func (e *Engine) Export(ctx context.Context, dir string) error {
 					"apiVersion": "v1", "kind": "Namespace",
 					"metadata": map[string]interface{}{"name": c.Namespace},
 				}})
+				np, err := platformDoor(c.Namespace, e.vars)
+				if err != nil {
+					return err
+				}
+				if np != nil && !closed[c.Namespace] {
+					closed[c.Namespace] = true
+					objs = append(objs, np)
+				}
 			}
 			if c.Helm != nil {
 				ch, vals, err := e.chartAndValues(ctx, c)

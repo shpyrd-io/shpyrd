@@ -31,5 +31,5 @@ func validateIntegrationVars(vars map[string]string) error {
 			return fmt.Errorf("%sAPP must be a nonempty pod label value", prefix)
 		}
 	}
-	return nil
+	return checkBlockedCIDRs(vars[VarBlockedCIDRs])
 }

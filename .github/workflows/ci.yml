@@ -539,6 +539,37 @@ jobs:
             sleep 5
           done
           grep -q "Hello from a workspace package" /tmp/monorepo.html
+      - name: The platform's own services refuse a project
+        if: matrix.suite == 'apps'
+        run: |
+          set -euo pipefail
+          k() { kubectl --context kind-ci "$@"; }
+          NS=$(k get ns -l shpyrd.io/project=hello-world -o jsonpath='{.items[0].metadata.name}')
+          # An error of the server's own is an answer; a name that does not
+          # resolve or a connection that does not open is not.
+          cat > /tmp/doors.sh <<'EOF'
+          for url in http://ingress-nginx-controller.ingress-nginx.svc.cluster.local/ \
+                     http://monitoring-prometheus.monitoring.svc.cluster.local:9090/-/ready \
+                     http://cert-manager.cert-manager.svc.cluster.local:9402/metrics; do
+            said=$(wget -T 10 -O /dev/null "$url" 2>&1) && { echo open; continue; }
+            case "$said" in
+              *"server returned error"*) echo open ;;
+              *"timed out"*|*refused*) echo shut ;;
+              *) echo "$url: $said" ;;
+            esac
+          done
+          EOF
+          doors() {
+            k -n "$1" run doors --image=docker.io/library/busybox:1.37.0 --restart=Never --command -- sh -c "$(cat /tmp/doors.sh)" >/dev/null
+            k -n "$1" wait pod/doors --for=jsonpath='{.status.phase}'=Succeeded --timeout=120s >/dev/null
+            k -n "$1" logs doors | xargs
+            k -n "$1" delete pod doors --wait=false >/dev/null
+          }
+          # The front door, the figures, the certificates' figures. The
+          # platform reaches all three, so that a "shut" is the policy's.
+          PLATFORM=$(doors default); PROJECT=$(doors "$NS")
+          echo "the platform: $PLATFORM; a project: $PROJECT"
+          [ "$PLATFORM" = "open open open" ] && [ "$PROJECT" = "open shut shut" ]
       - name: Scale, logs, volumes, roles
         if: matrix.suite == 'apps'
         run: |

@@ -137,12 +137,14 @@ const (
 	VarBackupKeep     = "SHPYRD_BACKUP_KEEP"     // archives kept
 	// The nightly provider snapshots of the block disks (RFC-0060): when,
 	// and how many stay per disk. Taken where VarSnapshotClass is set.
-	VarSnapshotSchedule = "SHPYRD_SNAPSHOT_SCHEDULE" // cron, UTC
-	VarSnapshotKeep     = "SHPYRD_SNAPSHOT_KEEP"     // snapshots kept per disk
-	VarBackupMemory     = "SHPYRD_BACKUP_MEMORY"     // memory limit of the backup job ("1Gi" unless the profile says otherwise)
-	VarFSSMountTarget   = "SHPYRD_FSS_MOUNT_TARGET"  // OCI File Storage mount target OCID behind shared volumes ("" = no shared volumes)
-	VarFSSAD            = "SHPYRD_FSS_AD"            // availability domain of the shared volumes' file systems (OCI)
-	VarEFSID            = "SHPYRD_EFS_ID"            // EFS file system behind shared volumes ("" = no shared volumes) (AWS)
+	VarSnapshotSchedule = "SHPYRD_SNAPSHOT_SCHEDULE"     // cron, UTC
+	VarSnapshotKeep     = "SHPYRD_SNAPSHOT_KEEP"         // snapshots kept per disk
+	VarBackupMemory     = "SHPYRD_BACKUP_MEMORY"         // memory limit of the backup job ("1Gi" unless the profile says otherwise)
+	VarFSSMountTarget   = "SHPYRD_FSS_MOUNT_TARGET"      // OCI File Storage mount target OCID behind shared volumes ("" = no shared volumes)
+	VarFSSAD            = "SHPYRD_FSS_AD"                // availability domain of the shared volumes' file systems (OCI)
+	VarEFSID            = "SHPYRD_EFS_ID"                // EFS file system behind shared volumes ("" = no shared volumes) (AWS)
+	VarPodCIDR          = "SHPYRD_POD_CIDR"              // the pods' range, by which network policies tell pods from the rest ("" = unknown)
+	VarBlockedCIDRs     = "SHPYRD_PROJECT_BLOCKED_CIDRS" // further ranges the projects' pods do not reach (shpyrd-spec-014)
 	// Node pools (RFC-0077): values of the shpyrd.io/pool label ("" = no such pool).
 	VarAppsPool     = "SHPYRD_APPS_POOL"     // apps, builds, one-off runs
 	VarPlatformPool = "SHPYRD_PLATFORM_POOL" // platform components

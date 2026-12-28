@@ -161,6 +161,7 @@ resource "local_file" "shpyrd_vars" {
     SHPYRD_BUILD_NODE_MIN_COUNT=${var.builds_max_count > 0 ? tostring(var.builds_min_count) : ""}
     SHPYRD_BUILD_NODE_MAX_COUNT=${var.builds_max_count > 0 ? tostring(var.builds_max_count) : ""}
     SHPYRD_DATA_POOL=${var.data_max_count > 0 ? "data" : ""}
+    SHPYRD_PROJECT_BLOCKED_CIDRS=${var.projects_reach_nodes ? "" : local.cidr.workers}
     SHPYRD_APPS_POOL=${var.apps_max_count > 0 ? "apps" : ""}
     SHPYRD_PLATFORM_POOL=platform
     ${join("\n", [for k in sort(keys(var.extra_vars)) : "${k}=${var.extra_vars[k]}"])}
