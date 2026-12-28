@@ -53,6 +53,7 @@ import (
 	"github.com/shpyrd-io/shpyrd/pkg/objectgateway"
 	"github.com/shpyrd-io/shpyrd/pkg/objectstore"
 	"github.com/shpyrd-io/shpyrd/pkg/projectarchive"
+	"github.com/shpyrd-io/shpyrd/pkg/registrygate"
 	"github.com/shpyrd-io/shpyrd/pkg/store"
 	"github.com/shpyrd-io/shpyrd/pkg/tenancy"
 	"github.com/shpyrd-io/shpyrd/pkg/ui"
@@ -112,6 +113,15 @@ func Main(opts Options) {
 	if len(os.Args) > 1 && os.Args[1] == "object-gateway" {
 		if err := objectgateway.Main(); err != nil {
 			slog.Error("object gateway failed", "error", err)
+			os.Exit(1)
+		}
+		return
+	}
+	// `shpyrd-server registry-gate`: what limits a project's credential to
+	// its own repositories, beside the registry in its pod.
+	if len(os.Args) > 1 && os.Args[1] == "registry-gate" {
+		if err := registrygate.Main(); err != nil {
+			slog.Error("registry gate failed", "error", err)
 			os.Exit(1)
 		}
 		return

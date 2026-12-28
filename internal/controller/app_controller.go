@@ -196,6 +196,7 @@ func (r *AppReconciler) builder(mgr ctrl.Manager) *builder.Builder {
 		Owns(&batchv1.Job{}).
 		Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(r.secretToApps)).
 		Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(r.workspaceTLSToApps)).
+		Watches(&appsv1.Deployment{}, handler.EnqueueRequestsFromMapFunc(r.registryToApps), builder.WithPredicates(registryGateChanged)).
 		Watches(&corev1.ConfigMap{}, handler.EnqueueRequestsFromMapFunc(r.sizesToAllApps)).
 		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(runPodToApp), builder.WithPredicates(isRunPod)).
 		Watches(&shpyrdv1.Volume{}, handler.EnqueueRequestsFromMapFunc(r.volumeToApps)).
@@ -436,7 +437,7 @@ func (r *AppReconciler) reconcileApp(ctx context.Context, app *shpyrdv1.App, git
 	// Cluster-wide config vars arrive through a per-project mirror the
 	// processes read first (RFC-0016).
 	r.labelRunningInstances(ctx, app)
-	if err := r.reconcileRegistryCredentials(ctx, app); err != nil {
+	if err := r.reconcileRegistryCredentials(ctx, app, so); err != nil {
 		return outcome{}, err
 	}
 	gitBuild, err := r.reconcileGitCredentials(ctx, app)

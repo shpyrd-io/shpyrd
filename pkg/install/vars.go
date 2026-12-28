@@ -62,6 +62,7 @@ const (
 	VarRegistrySecret   = "SHPYRD_REGISTRY_SECRET"   // name of the registry credentials Secret ("" when the registry needs none)
 	// In-cluster registry (RFC-0059).
 	VarRegistryIP          = "SHPYRD_REGISTRY_IP"       // fixed ClusterIP of the in-cluster registry ("" with an external registry)
+	VarRegistryGate        = "SHPYRD_REGISTRY_GATE"     // "true" limits each project's registry credential to its own repositories (shpyrd-spec-012); derived unless set
 	VarRegistrySize        = "SHPYRD_REGISTRY_SIZE"     // size of its volume claim (only when using filesystem storage)
 	VarRegistryBucket      = "SHPYRD_REGISTRY_BUCKET"   // OCI Object Storage bucket for registry blobs ("" = filesystem/PVC)
 	VarRegistryEndpoint    = "SHPYRD_REGISTRY_ENDPOINT" // S3-compatible endpoint for the registry bucket
@@ -185,6 +186,14 @@ const RegistrySecretName = "shpyrd-registry"
 // RegistryHtpasswdSecretName holds the htpasswd file the in-cluster registry
 // authenticates against (key "htpasswd").
 const RegistryHtpasswdSecretName = "registry-htpasswd"
+
+// RegistryProjectKeyName holds the key the projects' registry credentials
+// are made with (shpyrd-spec-012), as RegistryProjectKey; written by the
+// registry-project-key hook, read by the controller and the gate.
+const (
+	RegistryProjectKeyName = "registry-project-key"
+	RegistryProjectKey     = "key"
+)
 
 // RegistryHTTPSecretName holds the secret every registry replica signs
 // upload state with (key "secret"): with two replicas behind one Service,
@@ -326,6 +335,12 @@ func derivedVars(vars map[string]string, exts []ExtensionComponent) map[string]s
 	}
 	if vars[VarFrontDoor] == FrontDoorCaddy {
 		out[VarForwardedHeaders] = "true"
+	}
+	// The gate is a command of the server image. A development build
+	// installs the latest release unless told otherwise, and that one may
+	// not have it.
+	if vars[VarRegistryGate] == "" {
+		out[VarRegistryGate] = strconv.FormatBool(vars[VarRegistryIP] != "" && (vars[VarServerImage] != "" || releaseTagRe.MatchString(vars[VarVersion])))
 	}
 	if vars[VarServerImage] == "" {
 		out[VarServerImage] = DefaultServerImage(vars[VarVersion])

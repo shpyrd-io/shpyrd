@@ -2,29 +2,87 @@ package controller
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"slices"
+	"strings"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	shpyrdv1 "github.com/shpyrd-io/shpyrd/api/v1alpha1"
+	"github.com/shpyrd-io/shpyrd/pkg/imagescope"
+	"github.com/shpyrd-io/shpyrd/pkg/install"
 	"github.com/shpyrd-io/shpyrd/pkg/registry"
+	"github.com/shpyrd-io/shpyrd/pkg/registrygate"
 )
 
-// Private registries (RFC-0035 counterparts): the installer stores the
-// registry credentials once, in the system namespace. Every project gets a
-// mirror of that Secret and a build ServiceAccount that links it, so kpack
-// and BuildKit push with it and the instances pull with it. Nothing here
-// runs when the registry needs no credentials (the in-cluster registry).
+// The registry's credentials. The installer stores the platform's once, in
+// the system namespace. Every project gets a Secret of the same name and a
+// build ServiceAccount that links it, so its builds push with it and its
+// instances pull with it. On the registry the platform runs, what it holds
+// is the project's own credential, which reaches the project's repositories
+// (shpyrd-spec-012); on another registry it is the one the operator gave.
 
-// reconcileRegistryCredentials mirrors the registry Secret into the project
-// namespace; ensureBuildServiceAccount links it.
-func (r *AppReconciler) reconcileRegistryCredentials(ctx context.Context, app *shpyrdv1.App) error {
+// gateContainer is the container of the registry's pod that limits a
+// project's credential (deploy/components/registry/gate).
+const gateContainer = "gate"
+
+// gateState is whether the registry takes a project's credential now.
+type gateState int
+
+const (
+	gateAbsent   gateState = iota // it knows only the platform's
+	gateChanging                  // some replica may not have the gate
+	gateReady
+)
+
+func gateOf(dep *appsv1.Deployment) gateState {
+	if !slices.ContainsFunc(dep.Spec.Template.Spec.Containers, func(c corev1.Container) bool { return c.Name == gateContainer }) {
+		return gateAbsent
+	}
+	replicas := int32(1)
+	if dep.Spec.Replicas != nil {
+		replicas = max(*dep.Spec.Replicas, 1)
+	}
+	st := dep.Status
+	if st.ObservedGeneration >= dep.Generation && st.UpdatedReplicas == replicas && st.ReadyReplicas == replicas && st.Replicas == replicas {
+		return gateReady
+	}
+	return gateChanging
+}
+
+// registryGate reads the state of the registry the platform runs. One it
+// does not run has no gate.
+func (r *AppReconciler) registryGate(ctx context.Context) (gateState, error) {
+	if !r.Config.RegistryDeletes {
+		return gateAbsent, nil
+	}
+	dep := &appsv1.Deployment{}
+	if err := r.Get(ctx, types.NamespacedName{Namespace: r.Config.SystemNamespace, Name: registryDeploymentName}, dep); err != nil {
+		if apierrors.IsNotFound(err) {
+			return gateAbsent, nil
+		}
+		return gateAbsent, fmt.Errorf("read the registry: %w", err)
+	}
+	return gateOf(dep), nil
+}
+
+// reconcileRegistryCredentials writes the registry Secret of the project's
+// namespace; ensureBuildServiceAccount links it. so is what the project may
+// run: its credential names the same repositories.
+func (r *AppReconciler) reconcileRegistryCredentials(ctx context.Context, app *shpyrdv1.App, so scopeOutcome) error {
 	if r.Config.RegistrySecret == "" {
 		return nil
 	}
@@ -36,16 +94,93 @@ func (r *AppReconciler) reconcileRegistryCredentials(ctx context.Context, app *s
 		}
 		return fmt.Errorf("get registry credentials: %w", err)
 	}
+	gate, err := r.registryGate(ctx)
+	if err != nil {
+		return err
+	}
+	data := src.Data
+	if gate != gateAbsent {
+		have := &corev1.Secret{}
+		err := r.Get(ctx, types.NamespacedName{Namespace: app.Namespace, Name: r.Config.RegistrySecret}, have)
+		if err != nil && !apierrors.IsNotFound(err) {
+			return fmt.Errorf("read the project's registry credential: %w", err)
+		}
+		exists := err == nil
+		if exists && gate == gateChanging {
+			return nil // what it holds goes on working while the replicas change
+		}
+		if so.err != nil {
+			// Which repositories are the project's is not known: it keeps a
+			// credential of its own, and not the platform's.
+			if exists && !r.holdsProjectCredential(have) {
+				return client.IgnoreNotFound(r.Delete(ctx, have))
+			}
+			return nil
+		}
+		if data, err = r.projectRegistryData(ctx, app, so.scope.Record, src); err != nil {
+			return err
+		}
+	}
 	mirror := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: r.Config.RegistrySecret, Namespace: app.Namespace}}
 	if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, mirror, func() error {
 		mirror.Type = src.Type
 		mirror.Labels = mergeMaps(mirror.Labels, map[string]string{shpyrdv1.LabelManagedBy: "shpyrd", shpyrdv1.LabelProject: app.Name})
-		mirror.Data = src.Data
+		mirror.Data = data
 		return nil
 	}); err != nil {
 		return fmt.Errorf("mirror registry credentials: %w", err)
 	}
 	return nil
+}
+
+// registryHostName is the platform registry's host, as a docker
+// configuration names it.
+func (r *AppReconciler) registryHostName() string {
+	host, _, _ := strings.Cut(r.Config.RegistryHost, "/")
+	return host
+}
+
+func (r *AppReconciler) holdsProjectCredential(sec *corev1.Secret) bool {
+	return registrygate.IsProject(registry.FromDockerConfig(r.registryHostName(), sec.Data[corev1.DockerConfigJsonKey]).Username)
+}
+
+// projectRegistryData is the docker configuration of one project: its own
+// credential for the platform's registry and, for a registry the platform
+// used before, the one kept for it, while an image of the project's is there.
+func (r *AppReconciler) projectRegistryData(ctx context.Context, app *shpyrdv1.App, rec imagescope.Record, src *corev1.Secret) (map[string][]byte, error) {
+	key := &corev1.Secret{}
+	if err := r.Get(ctx, types.NamespacedName{Namespace: r.Config.SystemNamespace, Name: install.RegistryProjectKeyName}, key); err != nil {
+		return nil, fmt.Errorf("read the key of the projects' registry credentials: %w", err)
+	}
+	user, password, err := registrygate.Credential(key.Data[install.RegistryProjectKey], rec)
+	if err != nil {
+		return nil, err
+	}
+	var cfg struct {
+		Auths map[string]json.RawMessage `json:"auths"`
+	}
+	if err := json.Unmarshal(src.Data[corev1.DockerConfigJsonKey], &cfg); err != nil {
+		return nil, errors.New("the platform's registry credentials cannot be read")
+	}
+	images := []string{app.Spec.Image, app.Status.Image, r.Config.BuildCacheRegistry + "/"}
+	for _, rel := range app.Status.Releases {
+		images = append(images, rel.Image)
+	}
+	auths := map[string]any{}
+	for host, auth := range cfg.Auths {
+		if slices.ContainsFunc(images, func(image string) bool { return strings.HasPrefix(image, host+"/") }) {
+			auths[host] = auth
+		}
+	}
+	auths[r.registryHostName()] = map[string]string{
+		"username": user, "password": password,
+		"auth": base64.StdEncoding.EncodeToString([]byte(user + ":" + password)),
+	}
+	out, err := json.Marshal(map[string]any{"auths": auths})
+	if err != nil {
+		return nil, err
+	}
+	return map[string][]byte{corev1.DockerConfigJsonKey: out}, nil
 }
 
 // registryClient returns a client for the platform registry with the
@@ -95,11 +230,41 @@ func (r *AppReconciler) pruneImages(ctx context.Context, app *shpyrdv1.App) {
 	app.Status.StaleImages = remaining
 }
 
-// registrySecretChanged says a Secret event is the registry credentials in
-// the system namespace: every App must refresh its mirror (a rotated token
-// reaches builds and pulls).
+// registrySecretChanged says a Secret event is the registry credentials, or
+// the key the projects' are made with, in the system namespace: every App
+// must refresh its own (a rotated one reaches builds and pulls).
 func (r *AppReconciler) registrySecretChanged(obj client.Object) bool {
-	return r.Config.RegistrySecret != "" && obj.GetNamespace() == r.Config.SystemNamespace && obj.GetName() == r.Config.RegistrySecret
+	return r.Config.RegistrySecret != "" && obj.GetNamespace() == r.Config.SystemNamespace &&
+		(obj.GetName() == r.Config.RegistrySecret || obj.GetName() == install.RegistryProjectKeyName)
+}
+
+// registryGateChanged keeps, of the events of Deployments, those in which
+// the registry begins or stops taking the projects' credentials.
+var registryGateChanged = predicate.Funcs{
+	CreateFunc:  func(event.CreateEvent) bool { return false }, // every App is reconciled at the start
+	DeleteFunc:  func(event.DeleteEvent) bool { return false },
+	GenericFunc: func(event.GenericEvent) bool { return false },
+	UpdateFunc: func(e event.UpdateEvent) bool {
+		was, ok1 := e.ObjectOld.(*appsv1.Deployment)
+		is, ok2 := e.ObjectNew.(*appsv1.Deployment)
+		return ok1 && ok2 && is.Name == registryDeploymentName && gateOf(was) != gateOf(is) && gateOf(is) != gateChanging
+	},
+}
+
+// registryToApps requeues every App for the platform's registry.
+func (r *AppReconciler) registryToApps(ctx context.Context, obj client.Object) []reconcile.Request {
+	if obj.GetNamespace() != r.Config.SystemNamespace || obj.GetName() != registryDeploymentName {
+		return nil
+	}
+	var apps shpyrdv1.AppList
+	if err := r.List(ctx, &apps); err != nil {
+		return nil
+	}
+	out := make([]reconcile.Request, 0, len(apps.Items))
+	for i := range apps.Items {
+		out = append(out, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&apps.Items[i])})
+	}
+	return out
 }
 
 // Registry is the platform registry's client with the system credential,

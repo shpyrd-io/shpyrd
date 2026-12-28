@@ -563,6 +563,11 @@ func prometheusStorage(vals map[string]interface{}, size, class string) error {
 	return nil
 }
 
+func fileExists(tree fs.FS, name string) bool {
+	_, err := fs.Stat(tree, name)
+	return err == nil
+}
+
 // table returns the nested values table under key, making it when absent.
 func table(vals map[string]interface{}, key string) map[string]interface{} {
 	if t, ok := vals[key].(map[string]interface{}); ok {
@@ -582,9 +587,20 @@ func (e *Engine) renderComponent(c *Component) ([]*unstructured.Unstructured, er
 		dir = overlay
 	}
 	// S3 is selected by configuration, not by the profile name. OCI also
-	// supports a filesystem registry when no bucket has been configured.
-	if c.Name == "registry" && e.vars[VarRegistryBucket] != "" {
-		dir = path.Join(c.Dir(), "s3")
+	// supports a filesystem registry when no bucket has been configured. The
+	// gate is a third choice; a profile may add to any of them.
+	if c.Name == "registry" {
+		variant := "base"
+		if e.vars[VarRegistryBucket] != "" {
+			variant = "s3"
+		}
+		if e.vars[VarRegistryGate] == "true" {
+			variant += "-gate"
+		}
+		dir = path.Join(c.Dir(), variant)
+		if of := path.Join(overlay, variant); fileExists(e.tree, path.Join(of, "kustomization.yaml")) {
+			dir = of
+		}
 	}
 	objs, err := renderKustomize(e.tree, dir, e.vars)
 	if err != nil {

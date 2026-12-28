@@ -131,10 +131,10 @@ dev-load: dev-image
 			< "$$archive" >/dev/null; \
 	done
 
-## Load the image and (re)apply the shpyrd component
+## Load the image and (re)apply what runs it: the server and the registry's gate
 dev-deploy: cli dev-load
-	./bin/shpyrd cluster init --context kind-$(CLUSTER) --only shpyrd --set SHPYRD_SERVER_IMAGE=$(SERVER_IMAGE)
-	kubectl --context kind-$(CLUSTER) -n shpyrd-system rollout restart deployment/shpyrd-server
+	./bin/shpyrd cluster init --context kind-$(CLUSTER) --only registry,shpyrd --set SHPYRD_SERVER_IMAGE=$(SERVER_IMAGE)
+	kubectl --context kind-$(CLUSTER) -n shpyrd-system rollout restart deployment/shpyrd-server deployment/registry
 
 dev-destroy: cli
 	./bin/shpyrd cluster destroy --name $(CLUSTER) --yes
