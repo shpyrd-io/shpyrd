@@ -14,6 +14,8 @@
 //
 // Analysis: what the first step writes for the last one is kept where the
 // steps between only read it (analysis.go).
+//
+// Token: no step has the cluster API's credential (token.go).
 package buildtrust
 
 import (
@@ -192,7 +194,8 @@ type Operation struct {
 // regular container of pod with SSL_CERT_FILE pointing at it. Pods that
 // already carry the volume keep their containers as they are; containers
 // that already set the variable keep their value. It also keeps the
-// analysis apart (keepAnalysis), whose error refuses the pod.
+// analysis apart (keepAnalysis), whose error refuses the pod, and leaves
+// the pod without the API's token (dropAPIToken).
 //
 // The API server's Priority plugin ran before the webhooks: the pod came
 // with no class, so it holds priority 0 and the default preemption policy,
@@ -213,6 +216,7 @@ func Patch(pod *corev1.Pod, bundle string) ([]Operation, error) {
 		)
 	}
 	pod = pod.DeepCopy()
+	ops = append(ops, dropAPIToken(pod)...)
 	analysis, err := keepAnalysis(pod)
 	if err != nil {
 		return nil, err

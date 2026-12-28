@@ -29,6 +29,15 @@ its own, `shpyrd-analysis`, mounted at `/shpyrd/analysis`.
 
 The layers, the source and the report stay where kpack puts them.
 
+## The cluster's API
+
+No step of a build calls the cluster's API, and `build` runs the project's
+own commands, so a build pod has no token for it: the webhook takes out the
+one the API server mounts, whatever service account the pod has, and turns
+the mount off on the pod. A token made for another service, which names it as
+its audience (a cloud's registry, for one), stays. This is true of kpack's
+rebase too.
+
 ## A pod with other steps
 
 The webhook knows the steps of the kpack version the platform installs. A
