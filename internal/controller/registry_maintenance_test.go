@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -35,6 +36,13 @@ type maintenanceKit struct {
 	c  client.Client
 }
 
+// emptyRegistry answers for a registry with nothing in it.
+type emptyRegistry struct{}
+
+func (emptyRegistry) RoundTrip(req *http.Request) (*http.Response, error) {
+	return &http.Response{StatusCode: http.StatusNotFound, Status: "404 Not Found", Header: http.Header{}, Body: http.NoBody, Request: req}, nil
+}
+
 func newMaintenanceKit(t *testing.T, objs ...client.Object) maintenanceKit {
 	t.Helper()
 	dep := &appsv1.Deployment{
@@ -52,7 +60,15 @@ func newMaintenanceKit(t *testing.T, objs ...client.Object) maintenanceKit {
 		ObjectMeta: metav1.ObjectMeta{Name: registryConfigName, Namespace: "shpyrd-system"},
 		Data:       map[string]string{"config.yml": "storage:\n  filesystem:\n    rootdirectory: /var/lib/registry\n"},
 	}
-	r, c := newTestReconciler(t, append(objs, dep, cfg)...)
+	// As installed: the platform's own registry asks for a credential.
+	creds := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "shpyrd-registry", Namespace: "shpyrd-system"},
+		Type:       corev1.SecretTypeDockerConfigJson,
+		Data:       map[string][]byte{corev1.DockerConfigJsonKey: []byte(`{"auths":{"10.96.0.50:5000":{"auth":"eDp5"}}}`)},
+	}
+	r, c := newTestReconciler(t, append(objs, dep, cfg, creds)...)
+	r.Config.RegistrySecret, r.Config.RegistryDeletes = creds.Name, true
+	r.RegistryHTTP = &http.Client{Transport: emptyRegistry{}}
 	r.Kube = kubefake.NewSimpleClientset()
 	gc := &RegistryGC{Client: c, Namespace: "shpyrd-system", Image: "registry:3", RolloutTimeout: 300 * time.Millisecond, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	return maintenanceKit{r: r, gc: gc, c: c}
@@ -220,11 +236,11 @@ func TestRegistryMaintenanceIsBounded(t *testing.T) {
 	}
 }
 
-// An external registry (its own credentials) is not the collector's.
+// An external registry is not the collector's, whatever is in the cluster.
 func TestExternalRegistryIsNeverInMaintenance(t *testing.T) {
 	k := newMaintenanceKit(t)
 	k.readOnly(t, true)
-	k.r.Config.RegistrySecret = "shpyrd-registry"
+	k.r.Config.RegistryDeletes = false
 	if k.inMaintenance() {
 		t.Error("an external registry is in maintenance")
 	}
