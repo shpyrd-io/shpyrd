@@ -14,6 +14,9 @@ import (
 const AnnotationProcessNodes = "shpyrd.io/process-nodes"
 const AnnotationDataMove = "shpyrd.io/data-move"
 
+// safeToEvict, "false" on a pod, has the cluster autoscaler keep its node.
+const safeToEvict = "cluster-autoscaler.kubernetes.io/safe-to-evict"
+
 // AnnotationStorageMigration marks a database whose data is moving to the
 // profile's storage class by switchover (storage plan, step 1): its Cluster
 // is rendered on that class at its current size (never rounded until the
@@ -108,7 +111,7 @@ func (c Config) processNodeSelector(app *shpyrdv1.App, process string) map[strin
 func localVolumeAffinity(app *shpyrdv1.App, process string, pod *corev1.PodTemplateSpec, mounts []resolvedMount) {
 	if pod.Labels["shpyrd.io/placement-group"] != "" {
 		delete(pod.Labels, "shpyrd.io/placement-group")
-		delete(pod.Annotations, "cluster-autoscaler.kubernetes.io/safe-to-evict")
+		delete(pod.Annotations, safeToEvict)
 		pod.Spec.Affinity = nil
 	}
 	if !anyLocal(mounts) {
@@ -130,7 +133,7 @@ func localVolumeAffinity(app *shpyrdv1.App, process string, pod *corev1.PodTempl
 			if pod.Annotations == nil {
 				pod.Annotations = map[string]string{}
 			}
-			pod.Annotations["cluster-autoscaler.kubernetes.io/safe-to-evict"] = "false"
+			pod.Annotations[safeToEvict] = "false"
 			pod.Spec.Affinity = &corev1.Affinity{PodAffinity: &corev1.PodAffinity{RequiredDuringSchedulingIgnoredDuringExecution: []corev1.PodAffinityTerm{{LabelSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"shpyrd.io/placement-group": value}}, TopologyKey: corev1.LabelHostname}}}}
 			return
 		}

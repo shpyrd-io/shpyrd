@@ -612,6 +612,11 @@ func (e *Engine) renderComponent(c *Component) ([]*unstructured.Unstructured, er
 	if err := pinToPool(objs, e.poolOf(c)); err != nil {
 		return nil, fmt.Errorf("%s: %w", c.Name, err)
 	}
+	if c.Name == autoscalerComponent {
+		if err := autoscaleBuildPool(objs, e.vars); err != nil {
+			return nil, err
+		}
+	}
 	if c.Name == ServerComponent && e.vars[VarSourcesBucket] != "" {
 		return sourcesInBucket(objs, e.vars[VarSourcesSecret])
 	}

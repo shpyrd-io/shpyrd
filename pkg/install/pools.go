@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"slices"
 	"sort"
 	"strings"
 
@@ -23,8 +24,8 @@ import (
 // Node pools (RFC-0077). A cloud cluster's nodes carry the label
 // shpyrd.io/pool: platform, apps or data. The controller pins what it runs
 // for projects (processes and builds to apps, databases and stores to
-// data); the installer pins what it installs: every pod a component makes
-// runs on the component's pool, through a node selector added to what the
+// data, and Dockerfile builds to a pool of their own where one is named);
+// the installer pins what it installs: every pod a component makes runs on the component's pool, through a node selector added to what the
 // component renders, Helm's or Kustomize's. DaemonSets are left as they
 // are: they run on every node by design. Without a pool (kind, or an empty
 // SHPYRD_PLATFORM_POOL) nothing gets a selector.
@@ -163,6 +164,18 @@ func (e *Engine) checkPools(ctx context.Context) error {
 			if p := e.poolOf(c); p != "" {
 				pinned[p] = append(pinned[p], c.Name)
 			}
+			// The server is what sends the builds there.
+			if p := e.vars[VarBuildPool]; p != "" && c.Name == ServerComponent {
+				if err := checkBuildPool(e.vars); err != nil {
+					return err
+				}
+				pinned[p] = append(pinned[p], "Dockerfile builds")
+			}
+			if c.Name == autoscalerComponent && e.vars[VarBuildNodePoolID] != "" {
+				if _, _, err := buildPoolSize(e.vars); err != nil {
+					return err
+				}
+			}
 		}
 	}
 	pools := make([]string, 0, len(pinned))
@@ -178,8 +191,36 @@ func (e *Engine) checkPools(ctx context.Context) error {
 		if len(nodes.Items) == 0 {
 			return fmt.Errorf("no node is labelled %s=%s, where %s would run (RFC-0077): contrib/*/terraform labels its node pools; on another cluster, label the nodes (kubectl label node <name> %s=%s)", PoolLabel, p, strings.Join(pinned[p], ", "), PoolLabel, p)
 		}
+		if p != e.vars[VarBuildPool] {
+			continue
+		}
+		for _, n := range nodes.Items {
+			if !keptForPool(n, p) {
+				return fmt.Errorf("node %s is of the build pool and takes any pod: taint the pool's nodes, new ones included, with %s=%s:NoSchedule (contrib/oci/terraform does; on another cluster, kubectl taint node %s %s=%s:NoSchedule)", n.Name, PoolLabel, p, n.Name, PoolLabel, p)
+			}
+		}
 	}
 	return nil
+}
+
+// checkBuildPool refuses a build pool that would not keep the builds apart
+// (shpyrd-spec-013).
+func checkBuildPool(vars map[string]string) error {
+	pool := vars[VarBuildPool]
+	for _, v := range []string{VarAppsPool, VarPlatformPool, VarDataPool} {
+		if vars[v] == pool {
+			return fmt.Errorf("%s and %s are both %q: the build pool is for Dockerfile builds alone (leave it empty to build on the apps pool)", VarBuildPool, v, pool)
+		}
+	}
+	return nil
+}
+
+// keptForPool says the node takes only pods that name the pool: it carries
+// the pool's label as a taint.
+func keptForPool(n corev1.Node, pool string) bool {
+	return slices.ContainsFunc(n.Spec.Taints, func(t corev1.Taint) bool {
+		return t.Key == PoolLabel && t.Value == pool && t.Effect == corev1.TaintEffectNoSchedule
+	})
 }
 
 // providerDNS are the Deployments of the DNS the provider installs in

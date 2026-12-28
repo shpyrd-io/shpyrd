@@ -130,6 +130,8 @@ spec:
             # Node pools (RFC-0077): "" = single pool.
             - name: SHPYRD_APPS_POOL
               value: "${SHPYRD_APPS_POOL}"
+            - name: SHPYRD_BUILD_POOL
+              value: "${SHPYRD_BUILD_POOL}"
             - name: SHPYRD_PLATFORM_POOL
               value: "${SHPYRD_PLATFORM_POOL}"
             - name: SHPYRD_DATA_POOL

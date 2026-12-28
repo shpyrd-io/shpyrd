@@ -293,7 +293,7 @@ func JobFailureMessage(j *batchv1.Job) string {
 const buildDeadline = 30 * time.Minute
 
 // buildDeadlineMessage is what a build stopped at the deadline says.
-var buildDeadlineMessage = fmt.Sprintf("The build did not finish within %d minutes and was stopped. Make it faster: fewer or lighter steps, a multi-stage Dockerfile. %s", int(buildDeadline.Minutes()), buildLogHint)
+var buildDeadlineMessage = fmt.Sprintf("The build did not finish within %d minutes and was stopped. A wait for a machine counts: deploy again if there was one, or make the build faster: fewer or lighter steps, a multi-stage Dockerfile. %s", int(buildDeadline.Minutes()), buildLogHint)
 
 // reconcileSupersededBuilds preserves completed outcomes and stops older pending
 // or active builds. Suspended Jobs retain their history without consuming quota.
@@ -565,13 +565,19 @@ func (c Config) desiredBuildJob(app *shpyrdv1.App, n int, key string, git gitaut
 			BackoffLimit:          ptr.To[int32](0),
 			ActiveDeadlineSeconds: ptr.To(int64(buildDeadline / time.Second)),
 			Template: corev1.PodTemplateSpec{
-				ObjectMeta: metav1.ObjectMeta{Labels: podLabels},
+				ObjectMeta: metav1.ObjectMeta{
+					Labels: podLabels,
+					// The autoscaler does not take away the node of a running
+					// build: the Job is not tried again.
+					Annotations: map[string]string{safeToEvict: "false"},
+				},
 				Spec: corev1.PodSpec{
 					RestartPolicy:      corev1.RestartPolicyNever,
 					EnableServiceLinks: ptr.To(false),
 					// The build talks to no API of the cluster.
 					AutomountServiceAccountToken: ptr.To(false),
-					NodeSelector:                 c.appsNodeSelector(), // RFC-0077
+					NodeSelector:                 c.dockerfileNodeSelector(), // shpyrd-spec-013
+					Tolerations:                  c.dockerfileTolerations(),
 					// Outside the workspace's ceiling (#243), bounded by the
 					// limits below instead.
 					PriorityClassName: BuildPriorityClass,

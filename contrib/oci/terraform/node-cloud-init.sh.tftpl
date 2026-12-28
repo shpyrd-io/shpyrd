@@ -15,7 +15,8 @@
 # This is a Terraform template (cluster.tf renders it per pool): kubelet_args
 # is empty for most pools; the apps pool passes the registry-trust taint, so
 # the kubelet registers a new node with it (#44, #159) and project pods wait
-# until the registry-nodes DaemonSet has written the platform CA.
+# until the registry-nodes DaemonSet has written the platform CA; the build
+# pool passes the taint that only Dockerfile builds tolerate.
 
 /usr/libexec/oci-growfs -y || echo "oci-growfs failed; the node joins with its factory-sized root filesystem" >&2
 

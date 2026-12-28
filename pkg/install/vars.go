@@ -146,6 +146,7 @@ const (
 	// Node pools (RFC-0077): values of the shpyrd.io/pool label ("" = no such pool).
 	VarAppsPool     = "SHPYRD_APPS_POOL"     // apps, builds, one-off runs
 	VarPlatformPool = "SHPYRD_PLATFORM_POOL" // platform components
+	VarBuildPool    = "SHPYRD_BUILD_POOL"    // Dockerfile builds ("" = the apps pool), shpyrd-spec-013
 	VarDataPool     = "SHPYRD_DATA_POOL"     // project databases and stores, object storage ("" = the platform pool)
 	// The Kubernetes version charts are rendered for without a cluster
 	// (`cluster export`); "" = the one the client libraries were built
@@ -155,6 +156,10 @@ const (
 	VarNodePoolID   = "SHPYRD_NODE_POOL_ID"   // OCI node pool OCID ("" = autoscaler not deployed)
 	VarNodeMinCount = "SHPYRD_NODE_MIN_COUNT" // minimum worker nodes (1 = never fully drain)
 	VarNodeMaxCount = "SHPYRD_NODE_MAX_COUNT" // maximum worker nodes
+	// The build pool, when the autoscaler sizes it too ("" = a fixed size).
+	VarBuildNodePoolID   = "SHPYRD_BUILD_NODE_POOL_ID"
+	VarBuildNodeMinCount = "SHPYRD_BUILD_NODE_MIN_COUNT"
+	VarBuildNodeMaxCount = "SHPYRD_BUILD_NODE_MAX_COUNT"
 	// AWS Load Balancer Controller (RFC-0035): the cluster it manages and the
 	// Elastic IPs of the public front door.
 	VarAWSCluster = "SHPYRD_AWS_CLUSTER"
@@ -496,6 +501,17 @@ func derivedVars(vars map[string]string, exts []ExtensionComponent) map[string]s
 	}
 	if _, ok := vars[VarNodeMaxCount]; !ok {
 		out[VarNodeMaxCount] = "5"
+	}
+	// Dockerfile builds on nodes of their own (shpyrd-spec-013).
+	for v, def := range map[string]string{VarBuildPool: "", VarBuildNodePoolID: ""} {
+		if _, ok := vars[v]; !ok {
+			out[v] = def
+		}
+	}
+	for v, def := range map[string]string{VarBuildNodeMinCount: "1", VarBuildNodeMaxCount: "3"} {
+		if vars[v] == "" {
+			out[v] = def
+		}
 	}
 	// The backup job's memory limit (RFC-0037): every profile in the tree
 	// sets it; a profile from before the variable renders with the default.

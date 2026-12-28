@@ -161,6 +161,38 @@ variable "data_node_memory_gb" {
   default     = 12
 }
 
+# Build pool (shpyrd-spec-013): Dockerfile builds alone, away from apps.
+# Enabled when builds_max_count > 0, and needs the apps pool. The default
+# machine has room for one build at a time.
+
+variable "builds_min_count" {
+  description = "Minimum nodes of the build pool. A Dockerfile build waits for a node when none has room, so at least 1."
+  type        = number
+  default     = 1
+  validation {
+    condition     = var.builds_min_count >= 1
+    error_message = "builds_min_count must be at least 1 (set builds_max_count = 0 to have no build pool)."
+  }
+}
+
+variable "builds_max_count" {
+  description = "Maximum nodes of the build pool, which is how many Dockerfile builds run at once on the default machine; 0 means no build pool (they run on the apps pool)."
+  type        = number
+  default     = 0
+}
+
+variable "builds_node_ocpus" {
+  description = "OCPUs of a build-pool node. A Dockerfile build asks for one core and may use two."
+  type        = number
+  default     = 1
+}
+
+variable "builds_node_memory_gb" {
+  description = "Memory of a build-pool node (GB). A Dockerfile build may use 4."
+  type        = number
+  default     = 8
+}
+
 variable "node_boot_volume_gb" {
   type    = number
   default = 100

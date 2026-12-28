@@ -59,12 +59,16 @@ locals {
 
 # Every node pool boots with node-cloud-init.sh.tftpl: grow the root
 # filesystem to the boot volume, then OKE's bootstrap (#45). The apps pool's
-# copy also hands the kubelet the registry-trust taint (#44, below). A change
+# copy also hands the kubelet the registry-trust taint (#44, below), and the
+# build pool's the taint that keeps everything but builds away. A change
 # applies to nodes created afterwards; existing nodes keep their first boot.
 locals {
   node_user_data = base64encode(templatefile("${path.module}/node-cloud-init.sh.tftpl", { kubelet_args = "" }))
   apps_user_data = base64encode(templatefile("${path.module}/node-cloud-init.sh.tftpl", {
     kubelet_args = var.registry_trust_taint ? "--kubelet-extra-args \"--register-with-taints=shpyrd.io/registry-trust=pending:NoSchedule\"" : ""
+  }))
+  builds_user_data = base64encode(templatefile("${path.module}/node-cloud-init.sh.tftpl", {
+    kubelet_args = "--kubelet-extra-args \"--register-with-taints=shpyrd.io/pool=builds:NoSchedule\""
   }))
 }
 
@@ -182,6 +186,73 @@ resource "oci_containerengine_node_pool" "apps" {
   # workloads select "platform" (RFC-0077).
   lifecycle {
     ignore_changes = [node_config_details[0].size]
+    precondition {
+      condition     = local.node_image_id != null
+      error_message = "No ${local.node_arch} OKE image for Kubernetes ${var.kubernetes_version} in this region."
+    }
+  }
+}
+
+# The build pool (shpyrd-spec-013): Dockerfile builds and nothing else, away
+# from the machines that run apps. Enabled when builds_max_count > 0. Its
+# nodes register with the pool's label as a taint too, which only a
+# Dockerfile build and the DaemonSets tolerate. The autoscaler owns the
+# count between builds_min_count and builds_max_count, as on the apps pool.
+# No registry-trust taint: these nodes pull no image of a project.
+resource "oci_containerengine_node_pool" "builds" {
+  count = var.builds_max_count > 0 ? 1 : 0
+
+  cluster_id         = oci_containerengine_cluster.this.id
+  compartment_id     = local.compartment_id
+  name               = "builds"
+  kubernetes_version = var.kubernetes_version
+  node_shape         = var.node_shape
+  ssh_public_key     = local.ssh_public_key
+  node_metadata      = { user_data = local.builds_user_data }
+
+  node_shape_config {
+    ocpus         = var.builds_node_ocpus
+    memory_in_gbs = var.builds_node_memory_gb
+  }
+
+  node_source_details {
+    source_type             = "IMAGE"
+    image_id                = local.node_image_id
+    boot_volume_size_in_gbs = var.node_boot_volume_gb
+  }
+
+  initial_node_labels {
+    key   = "shpyrd.io/pool"
+    value = "builds"
+  }
+
+  node_config_details {
+    size    = var.builds_min_count
+    nsg_ids = [oci_core_network_security_group.workers.id]
+
+    placement_configs {
+      availability_domain = local.ad
+      subnet_id           = oci_core_subnet.this["workers"].id
+    }
+
+    node_pool_pod_network_option_details {
+      cni_type          = "OCI_VCN_IP_NATIVE"
+      pod_subnet_ids    = [oci_core_subnet.this["pods"].id]
+      pod_nsg_ids       = [oci_core_network_security_group.pods.id]
+      max_pods_per_node = var.max_pods_per_node
+    }
+  }
+
+  lifecycle {
+    ignore_changes = [node_config_details[0].size]
+    precondition {
+      condition     = var.apps_max_count > 0
+      error_message = "The build pool needs an apps pool (apps_max_count > 0): the autoscaler that sizes it is set up with that one."
+    }
+    precondition {
+      condition     = var.builds_max_count >= var.builds_min_count
+      error_message = "builds_max_count must be at least builds_min_count."
+    }
     precondition {
       condition     = local.node_image_id != null
       error_message = "No ${local.node_arch} OKE image for Kubernetes ${var.kubernetes_version} in this region."
