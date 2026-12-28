@@ -2,11 +2,14 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -21,7 +24,7 @@ func TestASourceIsReadOnlyWithItsCapability(t *testing.T) {
 	app := sampleApp("shop", shpyrdv1.PhasePending)
 	app.Spec.Source, app.Status.Image, app.Status.URL = nil, "", ""
 	s, cr := newTestServer(t, nil, []client.Object{app})
-	s.sources = &SourceStore{Dir: t.TempDir(), BaseURL: "http://sources.internal", SigningKey: []byte("key")}
+	s.sources = &SourceStore{Dir: t.TempDir(), BaseURL: "http://shpyrd-server.shpyrd-system.svc:8082", SigningKey: []byte("key")}
 	info, err := s.sources.Put(strings.NewReader("the source"))
 	if err != nil {
 		t.Fatal(err)
@@ -31,10 +34,14 @@ func TestASourceIsReadOnlyWithItsCapability(t *testing.T) {
 		t.Fatal(err)
 	}
 	good := &shpyrdv1.BlobSource{URL: info.URL, SHA256: info.SHA256}
+	path := "/api/sources/" + info.SHA256 + ".tgz"
 	bad := map[string]*shpyrdv1.BlobSource{
-		"no capability":              {URL: strings.Split(info.URL, "?")[0], SHA256: info.SHA256},
-		"another archive's":          {URL: other.URL, SHA256: info.SHA256},
-		"another's, on this archive": {URL: strings.Replace(other.URL, other.SHA256, info.SHA256, 1), SHA256: info.SHA256},
+		"no capability":                           {URL: strings.Split(info.URL, "?")[0], SHA256: info.SHA256},
+		"another archive's":                       {URL: other.URL, SHA256: info.SHA256},
+		"another's, on this archive":              {URL: strings.Replace(other.URL, other.SHA256, info.SHA256, 1), SHA256: info.SHA256},
+		"no address":                              {SHA256: info.SHA256},
+		"the server's long name":                  {URL: "http://shpyrd-server.shpyrd-system.svc.cluster.local" + path, SHA256: info.SHA256},
+		"the server's name in capitals and a dot": {URL: "http://SHPYRD-server.shpyrd-system.SVC.cluster.local." + path, SHA256: info.SHA256},
 	}
 
 	export := func(blob *shpyrdv1.BlobSource) (string, error) {
@@ -71,7 +78,14 @@ func TestASourceIsReadOnlyWithItsCapability(t *testing.T) {
 		if err := b.Write(t.Context(), &out); err != nil {
 			t.Fatal(err)
 		}
-		return do(t, s, "POST", "/api/project-archives/shop/restore", out.String(), true).Code
+		// One that is taken goes on to wait for the project: not here.
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		defer cancel()
+		req := httptest.NewRequestWithContext(ctx, "POST", "/api/project-archives/shop/restore", &out)
+		req.Header.Set("Authorization", "Bearer "+testToken)
+		rec := httptest.NewRecorder()
+		s.Handler().ServeHTTP(rec, req)
+		return rec.Code
 	}
 	deploy := func(blob *shpyrdv1.BlobSource) int {
 		t.Helper()
@@ -105,5 +119,19 @@ func TestASourceIsReadOnlyWithItsCapability(t *testing.T) {
 	}
 	if code := deploy(good); code >= 300 {
 		t.Errorf("deploy of an uploaded source: %d", code)
+	}
+	// The server's long name, with the capability, is the same archive.
+	long := &shpyrdv1.BlobSource{URL: strings.Replace(info.URL, ".svc:8082", ".svc.cluster.local:8082", 1), SHA256: info.SHA256}
+	if got, err := export(long); err != nil || got != "the source" {
+		t.Errorf("export at the server's long name = %q, %v", got, err)
+	}
+	// A server with no signing key asks for none: only its own address
+	// names an archive it keeps.
+	s.sources.SigningKey = nil
+	if got, err := export(&shpyrdv1.BlobSource{URL: "https://files.example.test" + path, SHA256: info.SHA256}); err == nil {
+		t.Errorf("without a key, an address elsewhere: %q", got)
+	}
+	if got, err := export(bad["no capability"]); err != nil || got != "the source" {
+		t.Errorf("without a key, the server's own address = %q, %v", got, err)
 	}
 }
