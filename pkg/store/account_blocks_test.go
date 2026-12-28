@@ -153,10 +153,10 @@ func TestAccountBlock(t *testing.T) {
 			if err := s.PutSession(ctx, "acme", Session{ID: "session-late", Identity: who, CSRF: "c"}); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := s.UnblockAccount(ctx, account); err != nil {
+			if _, err := s.UnblockAccount(ctx, account, false); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := s.UnblockAccount(ctx, account); !errors.Is(err, ErrNotFound) {
+			if _, err := s.UnblockAccount(ctx, account, false); !errors.Is(err, ErrNotFound) {
 				t.Errorf("unblock twice: %v", err)
 			}
 			if n := live("late") + live("there"); n != 0 {
@@ -241,6 +241,50 @@ func TestFindIdentitiesFollowsTheAccount(t *testing.T) {
 					t.Errorf("%q finds %q, want %q", key, got, want)
 				}
 			}
+		})
+	}
+}
+
+// A service lifts a service's block and leaves a person's in place; a person
+// lifts either.
+func TestWhoLiftsAnAccountBlock(t *testing.T) {
+	for name, open := range implementations(t) {
+		t.Run(name, func(t *testing.T) {
+			ctx, s := context.Background(), open(t)
+			account := Account{Issuer: "https://idp.test", Subject: "ana"}
+			block := func(service bool) string {
+				t.Helper()
+				b, _, err := s.BlockAccount(ctx, AccountBlock{Account: account, Reason: "x", Service: service})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return b.ID
+			}
+			lifts := func(byService bool, id string) {
+				t.Helper()
+				if b, err := s.UnblockAccount(ctx, account, byService); err != nil || b.ID != id {
+					t.Errorf("lift by a service %v: %+v %v", byService, b, err)
+				}
+				if blocked, err := s.AccountBlocked(ctx, account); err != nil || blocked {
+					t.Errorf("after the lift: %v %v", blocked, err)
+				}
+			}
+			none := func(byService bool) {
+				t.Helper()
+				if b, err := s.UnblockAccount(ctx, account, byService); !errors.Is(err, ErrNotFound) {
+					t.Errorf("nothing to lift by a service %v: %+v %v", byService, b, err)
+				}
+			}
+			none(true)
+			none(false)
+			lifts(true, block(true))
+			lifts(false, block(true))
+			id := block(false)
+			none(true)
+			if list, err := s.ListAccountBlocks(ctx); err != nil || len(list) != 1 || list[0].ID != id || list[0].Service {
+				t.Errorf("a person's block: %+v %v", list, err)
+			}
+			lifts(false, id)
 		})
 	}
 }

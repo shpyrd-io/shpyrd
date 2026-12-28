@@ -547,3 +547,154 @@ func TestNobodyBlocksThemselves(t *testing.T) {
 		}
 	}
 }
+
+// A person's block stays when an extension asks to lift it, one it took over
+// from an extension included, and the asking changes nothing.
+func TestAnExtensionLeavesAPersonsBlock(t *testing.T) {
+	for what, extensionFirst := range map[string]bool{"made by a person": false, "taken over by a person": true} {
+		t.Run(what, func(t *testing.T) {
+			s, _ := newTestServer(t, nil, nil)
+			ctx := t.Context()
+			const ana = "ana@example.test"
+			if _, err := s.store.PutMembership(ctx, store.DefaultWorkspace, ana, store.WorkspaceRoleOwner); err != nil {
+				t.Fatal(err)
+			}
+			sid, csrf := signIn(t, s, ext.Identity{Email: ana, Provider: "local"})
+			person, err := s.store.GetIdentity(ctx, store.DefaultWorkspace, ana)
+			if err != nil {
+				t.Fatal(err)
+			}
+			values := map[string]string{}
+			for _, kind := range []string{store.TokenKindToken, store.TokenKindSession} {
+				value, _, hash, err := GenerateToken()
+				if err != nil {
+					t.Fatal(err)
+				}
+				tok := store.APIToken{Name: kind, Kind: kind, OwnerEmail: ana, PrincipalID: person.ID, PlatformRole: shpyrdv1.RolePlatformAdmin}
+				if _, err := s.store.CreateToken(ctx, store.DefaultWorkspace, tok, hash); err != nil {
+					t.Fatal(err)
+				}
+				values[kind] = value
+			}
+			codes := func() [3]int {
+				return [3]int{
+					doCookie(t, s, "GET", "/api/projects", "", sid, csrf).Code,
+					bearer(t, s, "GET", "/api/projects", values[store.TokenKindToken]).Code,
+					bearer(t, s, "GET", "/api/projects", values[store.TokenKindSession]).Code,
+				}
+			}
+			if got := codes(); got != [3]int{200, 200, 200} {
+				t.Fatalf("before: %v", got)
+			}
+			if extensionFirst {
+				if _, _, err := s.deps().BlockAccount(ctx, store.AccountBlock{Account: fixtureAccount(ana), Reason: "left"}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			rec := do(t, s, "POST", "/api/cluster/account-blocks", `{"issuer":"https://fixtures.test","subject":"`+ana+`","reason":"abuse"}`, true)
+			if rec.Code >= 300 {
+				t.Fatalf("block: %d %s", rec.Code, rec.Body)
+			}
+			before, err := s.store.ListAccountBlocks(ctx)
+			if err != nil || len(before) != 1 || before[0].Service || before[0].Reason != "abuse" || before[0].BlockedBy != "admin token" {
+				t.Fatalf("blocks: %+v %v", before, err)
+			}
+
+			if err := s.deps().UnblockAccount(ctx, fixtureAccount(ana), "back"); !errors.Is(err, store.ErrNotFound) {
+				t.Errorf("lift by an extension: %v", err)
+			}
+			if after, err := s.store.ListAccountBlocks(ctx); err != nil || len(after) != 1 || after[0] != before[0] {
+				t.Errorf("blocks: %+v %v", after, err)
+			}
+			if blocked, err := s.store.AccountBlocked(ctx, fixtureAccount(ana)); err != nil || !blocked {
+				t.Errorf("blocked: %v %v", blocked, err)
+			}
+			who := ext.Identity{Issuer: "https://fixtures.test", ExternalSubject: ana, Email: ana, EmailVerified: true, Provider: "local"}
+			if err := s.admitSignIn(ctx, store.DefaultWorkspace, who); err != errAccountBlocked {
+				t.Errorf("sign-in: %v", err)
+			}
+			for i, code := range codes() {
+				if code != http.StatusUnauthorized && code != http.StatusForbidden {
+					t.Errorf("way %d in: %d", i, code)
+				}
+			}
+			if got := clusterAudits(t, s, "account.unblock"); len(got) != 0 {
+				t.Errorf("audit: %q", got)
+			}
+		})
+	}
+}
+
+// An extension lifts a block that is a service's: one an extension made, or one
+// restored as such.
+func TestAnExtensionLiftsAServicesBlock(t *testing.T) {
+	const ana = "ana@example.test"
+	for what, block := range map[string]func(t *testing.T, s *Server){
+		"made by an extension": func(t *testing.T, s *Server) {
+			if _, _, err := s.deps().BlockAccount(t.Context(), store.AccountBlock{Account: fixtureAccount(ana), Reason: "left"}); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"restored": func(t *testing.T, s *Server) {
+			rec := do(t, s, "POST", "/api/cluster/account-blocks", `{"issuer":"https://fixtures.test","subject":"`+ana+`","reason":"left","blockedBy":"idp","service":true}`, true)
+			if rec.Code != http.StatusCreated {
+				t.Fatalf("restore: %d %s", rec.Code, rec.Body)
+			}
+		},
+	} {
+		t.Run(what, func(t *testing.T) {
+			s, _ := newTestServer(t, nil, nil)
+			block(t, s)
+			if err := s.deps().UnblockAccount(t.Context(), fixtureAccount(ana), "back"); err != nil {
+				t.Fatal(err)
+			}
+			if list, err := s.store.ListAccountBlocks(t.Context()); err != nil || len(list) != 0 {
+				t.Errorf("blocks: %+v %v", list, err)
+			}
+			who := ext.Identity{Issuer: "https://fixtures.test", ExternalSubject: ana, Email: ana, EmailVerified: true, Provider: "local"}
+			if err := s.admitSignIn(t.Context(), store.DefaultWorkspace, who); err != nil {
+				t.Errorf("sign-in: %v", err)
+			}
+			if got := clusterAudits(t, s, "account.unblock"); len(got) != 1 || got[0] != "the platform|"+ana+"|back" {
+				t.Errorf("audit: %q", got)
+			}
+			if err := s.deps().UnblockAccount(t.Context(), fixtureAccount(ana), "back"); !errors.Is(err, store.ErrNotFound) {
+				t.Errorf("lift twice: %v", err)
+			}
+		})
+	}
+}
+
+// An administrator lifts either kind of block.
+func TestAnAdministratorLiftsEitherBlock(t *testing.T) {
+	const ana = "ana@example.test"
+	for what, extension := range map[string]bool{"a person's": false, "an extension's": true} {
+		t.Run(what, func(t *testing.T) {
+			s, _ := newTestServer(t, nil, nil)
+			if extension {
+				if _, _, err := s.deps().BlockAccount(t.Context(), store.AccountBlock{Account: fixtureAccount(ana), Reason: "abuse"}); err != nil {
+					t.Fatal(err)
+				}
+			} else if rec := do(t, s, "POST", "/api/cluster/account-blocks", `{"issuer":"https://fixtures.test","subject":"`+ana+`","reason":"abuse"}`, true); rec.Code != http.StatusCreated {
+				t.Fatalf("block: %d %s", rec.Code, rec.Body)
+			}
+			list, err := s.store.ListAccountBlocks(t.Context())
+			if err != nil || len(list) != 1 || list[0].Service != extension {
+				t.Fatalf("blocks: %+v %v", list, err)
+			}
+			path := "/api/cluster/account-blocks/" + list[0].ID
+			if rec := do(t, s, "DELETE", "/api/cluster/account-blocks/unknown", "", true); rec.Code != http.StatusNotFound {
+				t.Errorf("unknown: %d %s", rec.Code, rec.Body)
+			}
+			if rec := do(t, s, "DELETE", path, "", true); rec.Code != http.StatusNoContent {
+				t.Fatalf("unblock: %d %s", rec.Code, rec.Body)
+			}
+			if rec := do(t, s, "DELETE", path, "", true); rec.Code != http.StatusNotFound {
+				t.Errorf("unblock twice: %d %s", rec.Code, rec.Body)
+			}
+			if got := clusterAudits(t, s, "account.unblock"); len(got) != 1 || got[0] != "admin token|"+ana+"|had been blocked for: abuse" {
+				t.Errorf("audit: %q", got)
+			}
+		})
+	}
+}

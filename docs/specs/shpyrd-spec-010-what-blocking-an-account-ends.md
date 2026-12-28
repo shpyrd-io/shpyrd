@@ -48,11 +48,13 @@ person set up to deploy from a repository keep deploying from it.
 ## Who may block
 
 The console's administrators, and an extension that hears of it from the
-identity provider (`ext.Deps.BlockAccount`), which may lift the blocks it
-made. A person's block takes the place of an extension's, so that only a
-person lifts it. Nobody blocks themself. A
-workspace's administrators do not lift a block: letting the person back in
-answers 409. A block needs a reason when a person makes it.
+identity provider (`ext.Deps.BlockAccount`). An extension may lift a block
+made by any extension, since a block does not record which one. A person's
+block takes the place of an extension's, so that only a person lifts it: an
+extension asking to lift a block a person made is answered as if there were no
+block, and the block stays. Nobody blocks themself. A workspace's
+administrators do not lift a block: letting the person back in answers 409. A
+block needs a reason when a person makes it.
 
 Before confirming, the operator sees the workspaces the account is in, and
 which of them have no other owner. An account is found by any email it has

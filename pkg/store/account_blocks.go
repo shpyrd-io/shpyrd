@@ -55,8 +55,11 @@ type AccountBlocks interface {
 	// the service could lift.
 	BlockAccount(ctx context.Context, b AccountBlock) (*AccountBlock, bool, error)
 	// UnblockAccount lifts a block; ErrNotFound when there is none. What
-	// the block ended does not come back.
-	UnblockAccount(ctx context.Context, a Account) (*AccountBlock, error)
+	// the block ended does not come back. service says a service of the
+	// platform asks: it lifts a service's block, whichever service made it,
+	// since a block does not record which one, and a person's block stays,
+	// answered as if there were none.
+	UnblockAccount(ctx context.Context, a Account, service bool) (*AccountBlock, error)
 	// AccountBlocked says whether an account is blocked.
 	AccountBlocked(ctx context.Context, a Account) (bool, error)
 	// ListAccountBlocks lists the blocks, newest first.
@@ -159,13 +162,13 @@ func (p *Postgres) BlockAccount(ctx context.Context, b AccountBlock) (*AccountBl
 	return out, tag.RowsAffected() == 1, tx.Commit(ctx)
 }
 
-func (p *Postgres) UnblockAccount(ctx context.Context, a Account) (*AccountBlock, error) {
+func (p *Postgres) UnblockAccount(ctx context.Context, a Account, service bool) (*AccountBlock, error) {
 	tx, err := p.pool.Begin(ctx)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	out, err := scanAccountBlock(tx.QueryRow(ctx, `DELETE FROM account_blocks WHERE issuer = $1 AND connector = $2 AND subject = $3 RETURNING `+accountBlockColumns, a.Issuer, a.Connector, a.Subject))
+	out, err := scanAccountBlock(tx.QueryRow(ctx, `DELETE FROM account_blocks WHERE issuer = $1 AND connector = $2 AND subject = $3 AND (service OR NOT $4) RETURNING `+accountBlockColumns, a.Issuer, a.Connector, a.Subject, service))
 	if err != nil {
 		return nil, err
 	}
@@ -270,11 +273,11 @@ func (m *Memory) BlockAccount(_ context.Context, b AccountBlock) (*AccountBlock,
 	return &b, true, nil
 }
 
-func (m *Memory) UnblockAccount(_ context.Context, a Account) (*AccountBlock, error) {
+func (m *Memory) UnblockAccount(_ context.Context, a Account, service bool) (*AccountBlock, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	b, ok := m.blocks[a]
-	if !ok {
+	if !ok || (service && !b.Service) {
 		return nil, ErrNotFound
 	}
 	delete(m.blocks, a)
