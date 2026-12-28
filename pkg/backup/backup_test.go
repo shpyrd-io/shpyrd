@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -346,5 +347,108 @@ func TestExportEncryptedSpoolsToDiskAndStreamsSources(t *testing.T) {
 	}
 	if left, _ := os.ReadDir(failed); len(left) != 0 {
 		t.Errorf("files left after a failed export: %v", left)
+	}
+}
+
+// A digest that cannot be part of an address is never asked of the source
+// server: it is listed as missing when the archive is the platform's, and
+// whether the export succeeds depends on the other archives only.
+func TestExportSkipsADigestThatCannotBePartOfAnAddress(t *testing.T) {
+	var asked []string
+	src := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked = append(asked, r.URL.Path)
+		switch r.URL.Path {
+		case "/api/sources/saved.tgz":
+			_, _ = w.Write([]byte("tarball"))
+		case "/api/sources/broken.tgz":
+			w.WriteHeader(http.StatusInternalServerError)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer src.Close()
+	at := map[string]string{} // where an app's source is, when not here
+	exporter := func(shas ...string) *Exporter {
+		kube := kubefake.NewSimpleClientset(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "app-shop", Labels: map[string]string{"shpyrd.io/project": "shop"}}})
+		var apps []runtime.Object
+		for i, sha := range shas {
+			apps = append(apps, &unstructured.Unstructured{Object: map[string]interface{}{
+				"apiVersion": "shpyrd.io/v1alpha1", "kind": "App",
+				"metadata": map[string]interface{}{"name": fmt.Sprint("app", i), "namespace": "app-shop"},
+				"spec":     map[string]interface{}{"source": map[string]interface{}{"blob": map[string]interface{}{"sha256": sha, "url": cmp.Or(at[sha], src.URL) + "/api/sources/x.tgz"}}},
+			}})
+		}
+		dyn := dynfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
+			{Group: "shpyrd.io", Version: "v1alpha1", Resource: "apps"}:      "AppList",
+			{Group: "shpyrd.io", Version: "v1alpha1", Resource: "volumes"}:   "VolumeList",
+			{Group: "shpyrd.io", Version: "v1alpha1", Resource: "postgres"}:  "PostgresList",
+			{Group: "shpyrd.io", Version: "v1alpha1", Resource: "redis"}:     "RedisList",
+			{Group: "shpyrd.io", Version: "v1alpha1", Resource: "logdrains"}: "LogDrainList",
+			{Group: "dex.coreos.com", Version: "v1", Resource: "passwords"}:  "PasswordList",
+			{Group: "dex.coreos.com", Version: "v1", Resource: "connectors"}: "ConnectorList",
+		}, apps...)
+		return &Exporter{Kube: kube, Dynamic: dyn, SystemNamespace: "shpyrd-system", SourceBase: src.URL, Cluster: "dev"}
+	}
+
+	for _, bad := range []string{"%zz", "ab\x7fcd", "ab\ncd"} {
+		asked = nil
+		var buf bytes.Buffer
+		man, err := exporter("saved", bad, "gone").Export(context.Background(), &buf)
+		if err != nil {
+			t.Fatalf("%q: %v", bad, err)
+		}
+		if man.Sources != 1 || len(man.MissingSources) != 2 || man.MissingSources[0] != min(bad, "gone") || man.MissingSources[1] != max(bad, "gone") {
+			t.Errorf("%q: manifest = %+v", bad, man)
+		}
+		slices.Sort(asked)
+		if got := strings.Join(asked, " "); got != "/api/sources/gone.tgz /api/sources/saved.tgz" {
+			t.Errorf("%q: asked %q", bad, got)
+		}
+		a, err := Read(&buf)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := a.Paths("sources/"); len(got) != 1 || got[0] != "sources/saved.tgz" {
+			t.Errorf("%q: sources = %v", bad, got)
+		}
+		// The app is in the backup as it is in the cluster.
+		apps, err := a.Objects("projects/app-shop/apps.yaml")
+		if err != nil || len(apps) != 3 {
+			t.Fatalf("%q: apps: %v %d", bad, err, len(apps))
+		}
+		var shas []string
+		for _, app := range apps {
+			sha, _, _ := unstructured.NestedString(app.Object, "spec", "source", "blob", "sha256")
+			shas = append(shas, sha)
+		}
+		if !slices.Contains(shas, bad) {
+			t.Errorf("%q: apps hold %q", bad, shas)
+		}
+
+		// The only source of the install, and next to one that is gone.
+		for _, shas := range [][]string{{bad}, {bad, "gone"}} {
+			if man, err := exporter(shas...).Export(context.Background(), io.Discard); err != nil || man.Sources != 0 || len(man.MissingSources) != len(shas) {
+				t.Errorf("%q: %v: %+v %v", bad, shas, man, err)
+			}
+		}
+		// It neither saves nor fails an export the others decide.
+		for what, shas := range map[string][]string{"none of the 2": {bad, "gone", "gone-too"}, "broken: 500": {bad, "broken"}} {
+			if _, err := exporter(shas...).Export(context.Background(), io.Discard); err == nil || !strings.Contains(err.Error(), what) {
+				t.Errorf("%q: %s: %v", bad, what, err)
+			}
+		}
+
+		at[bad] = "https://builds.example.test"
+		if man, err := exporter("saved", bad).Export(context.Background(), io.Discard); err != nil || man.Sources != 1 || len(man.MissingSources) != 0 {
+			t.Errorf("%q elsewhere: %+v %v", bad, man, err)
+		}
+		delete(at, bad)
+	}
+
+	// An address of the source server that is wrong by itself ends the export.
+	e := exporter("saved")
+	e.SourceBase = "http://%zz"
+	if _, err := e.Export(context.Background(), io.Discard); err == nil || !strings.Contains(err.Error(), "source server address") {
+		t.Errorf("a wrong server address: %v", err)
 	}
 }

@@ -48,8 +48,9 @@ type Manifest struct {
 	Projects      []string  `json:"projects"`
 	Objects       int       `json:"objects"`
 	Sources       int       `json:"sources"`
-	// MissingSources are the archives an app builds from that the platform's
-	// store no longer has.
+	// MissingSources are the archives an app builds from that are not in the
+	// backup: the platform's store no longer has them, or the digest cannot be
+	// part of an address.
 	MissingSources []string `json:"missingSources,omitempty"`
 }
 
@@ -149,7 +150,7 @@ func (e *Exporter) Export(ctx context.Context, w io.Writer) (*Manifest, error) {
 		var buf bytes.Buffer
 		for _, it := range items {
 			clean(&it)
-			b, err := yaml.Marshal(it.Object)
+			b, err := toYAML(it.Object)
 			if err != nil {
 				return err
 			}
@@ -311,21 +312,36 @@ func (e *Exporter) Export(ctx context.Context, w io.Writer) (*Manifest, error) {
 	sort.Strings(man.Projects)
 
 	// Source archives builds run from: content-addressed, fetched from the
-	// server the way kpack fetches them. One that is gone is said in the
-	// manifest, and does not cost everyone the backup; when none can be had,
-	// it is the store that does not answer, and the export fails. An app may
+	// server the way kpack fetches them. One that is gone, or whose digest
+	// cannot be part of an address, is said in the manifest, and does not cost
+	// everyone the backup; when more than one is gone and none can be had, it
+	// is the store that does not answer, and the export fails. An app may
 	// build from an archive elsewhere, which is not the platform's to keep.
+	unaddressable := 0 // listed as missing, but never asked of the store
 	if e.SourceBase != "" {
 		httpc := e.HTTP
 		if httpc == nil {
 			httpc = &http.Client{Timeout: 2 * time.Minute}
 		}
+		base := strings.TrimRight(e.SourceBase, "/")
 		for sha, sourceURL := range sources {
 			sourceQuery := ""
 			if u, err := url.Parse(sourceURL); err == nil && u.RawQuery != "" {
 				sourceQuery = "?" + u.RawQuery
 			}
-			req, _ := http.NewRequestWithContext(ctx, "GET", strings.TrimRight(e.SourceBase, "/")+"/api/sources/"+sha+".tgz"+sourceQuery, nil)
+			req, err := http.NewRequestWithContext(ctx, "GET", base+"/api/sources/"+sha+".tgz"+sourceQuery, nil)
+			if err != nil {
+				// A server address that is wrong by itself is not the digest's
+				// doing.
+				if _, baseErr := url.Parse(base); baseErr != nil {
+					return nil, fmt.Errorf("source server address: %w", baseErr)
+				}
+				if !elsewhere[sha] {
+					man.MissingSources = append(man.MissingSources, sha)
+					unaddressable++
+				}
+				continue
+			}
 			resp, err := httpc.Do(req)
 			if err != nil {
 				return nil, fmt.Errorf("source %s: %w", sha, err)
@@ -351,8 +367,8 @@ func (e *Exporter) Export(ctx context.Context, w io.Writer) (*Manifest, error) {
 	}
 
 	sort.Strings(man.MissingSources)
-	if man.Sources == 0 && len(man.MissingSources) > 1 {
-		return nil, fmt.Errorf("the source store has none of the %d archives the projects build from", len(man.MissingSources))
+	if gone := len(man.MissingSources) - unaddressable; man.Sources == 0 && gone > 1 {
+		return nil, fmt.Errorf("the source store has none of the %d archives the projects build from", gone)
 	}
 
 	mb, _ := json.MarshalIndent(man, "", "  ")
@@ -412,6 +428,16 @@ func backupWorthy(name string) bool {
 		return false
 	}
 	return true
+}
+
+// toYAML is yaml.Marshal for a value that may hold a DEL character: JSON
+// leaves it as it is, and YAML reads it only escaped.
+func toYAML(v interface{}) ([]byte, error) {
+	j, err := json.Marshal(v)
+	if err != nil {
+		return nil, err
+	}
+	return yaml.JSONToYAML(bytes.ReplaceAll(j, []byte{0x7f}, []byte(`\u007f`)))
 }
 
 // clean strips what does not survive a move between clusters.
