@@ -30,6 +30,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	shpyrdv1 "github.com/shpyrd-io/shpyrd/api/v1alpha1"
+	"github.com/shpyrd-io/shpyrd/pkg/objectstore"
 	"github.com/shpyrd-io/shpyrd/pkg/store"
 )
 
@@ -47,6 +48,9 @@ type Manifest struct {
 	Projects      []string  `json:"projects"`
 	Objects       int       `json:"objects"`
 	Sources       int       `json:"sources"`
+	// MissingSources are the archives an app builds from that the platform's
+	// store no longer has.
+	MissingSources []string `json:"missingSources,omitempty"`
 }
 
 // Kinds exported, in restore order. Namespaced ones are read from every
@@ -251,7 +255,7 @@ func (e *Exporter) Export(ctx context.Context, w io.Writer) (*Manifest, error) {
 	if err != nil {
 		return nil, fmt.Errorf("list project namespaces: %w", err)
 	}
-	sources := map[string]string{}
+	sources, elsewhere := map[string]string{}, map[string]bool{}
 	for _, ns := range nsList.Items {
 		man.Projects = append(man.Projects, ns.Labels[shpyrdv1.LabelProject])
 		nsCopy := ns
@@ -268,7 +272,10 @@ func (e *Exporter) Export(ctx context.Context, w io.Writer) (*Manifest, error) {
 			if gvr.Resource == "apps" {
 				for _, app := range list.Items {
 					if u, ok, _ := unstructured.NestedString(app.Object, "spec", "source", "blob", "sha256"); ok && u != "" {
-						sources[u], _, _ = unstructured.NestedString(app.Object, "spec", "source", "blob", "url")
+						at, _, _ := unstructured.NestedString(app.Object, "spec", "source", "blob", "url")
+						if ours := objectstore.SameSourceHost(at, e.SourceBase); ours || sources[u] == "" {
+							sources[u], elsewhere[u] = at, !ours
+						}
 					}
 				}
 			}
@@ -304,7 +311,10 @@ func (e *Exporter) Export(ctx context.Context, w io.Writer) (*Manifest, error) {
 	sort.Strings(man.Projects)
 
 	// Source archives builds run from: content-addressed, fetched from the
-	// server the way kpack fetches them.
+	// server the way kpack fetches them. One that is gone is said in the
+	// manifest, and does not cost everyone the backup; when none can be had,
+	// it is the store that does not answer, and the export fails. An app may
+	// build from an archive elsewhere, which is not the platform's to keep.
 	if e.SourceBase != "" {
 		httpc := e.HTTP
 		if httpc == nil {
@@ -320,6 +330,13 @@ func (e *Exporter) Export(ctx context.Context, w io.Writer) (*Manifest, error) {
 			if err != nil {
 				return nil, fmt.Errorf("source %s: %w", sha, err)
 			}
+			if resp.StatusCode == http.StatusNotFound {
+				resp.Body.Close()
+				if !elsewhere[sha] {
+					man.MissingSources = append(man.MissingSources, sha)
+				}
+				continue
+			}
 			if resp.StatusCode != http.StatusOK {
 				resp.Body.Close()
 				return nil, fmt.Errorf("source %s: %s", sha, resp.Status)
@@ -331,6 +348,11 @@ func (e *Exporter) Export(ctx context.Context, w io.Writer) (*Manifest, error) {
 			}
 			man.Sources++
 		}
+	}
+
+	sort.Strings(man.MissingSources)
+	if man.Sources == 0 && len(man.MissingSources) > 1 {
+		return nil, fmt.Errorf("the source store has none of the %d archives the projects build from", len(man.MissingSources))
 	}
 
 	mb, _ := json.MarshalIndent(man, "", "  ")

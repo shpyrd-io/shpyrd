@@ -13,7 +13,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"strings"
 
 	"github.com/gin-gonic/gin"
 	"github.com/minio/minio-go/v7"
@@ -82,24 +81,7 @@ func (s *SourceStore) token(name string) string {
 func (s *SourceStore) validToken(name, token string) bool {
 	return len(s.SigningKey) == 0 || hmac.Equal([]byte(s.token(name)), []byte(token))
 }
-func (s *SourceStore) ownsURL(raw string) bool {
-	u, err := url.Parse(raw)
-	if err != nil {
-		return false
-	}
-	base, err := url.Parse(s.BaseURL)
-	return err == nil && sourceHost(u) == sourceHost(base)
-}
-
-// sourceHost is a URL's host as one name: a Service of the cluster answers
-// at its short name and with the cluster's domain, in any letter case.
-func sourceHost(u *url.URL) string {
-	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
-	if short, ok := strings.CutSuffix(host, ".svc.cluster.local"); ok {
-		return short + ".svc"
-	}
-	return host
-}
+func (s *SourceStore) ownsURL(raw string) bool { return objectstore.SameSourceHost(raw, s.BaseURL) }
 func (s *SourceStore) validURL(raw string) bool {
 	u, err := url.Parse(raw)
 	if err != nil {
