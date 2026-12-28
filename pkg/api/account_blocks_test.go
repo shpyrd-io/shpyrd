@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -460,5 +461,89 @@ func TestAFollowedLogEndsWithTheAccess(t *testing.T) {
 	case <-done:
 	case <-time.After(5 * time.Second):
 		t.Error("the log is still followed after the block")
+	}
+}
+
+// failingBlocks is a store that does not answer what a block is read from.
+type failingBlocks struct{ store.Store }
+
+func (failingBlocks) AccountBlocked(context.Context, store.Account) (bool, error) {
+	return false, errors.New("unavailable")
+}
+
+func (failingBlocks) ListIdentities(context.Context, string) ([]store.Identity, error) {
+	return nil, errors.New("unavailable")
+}
+
+// Nobody signs in while the store cannot say whether they are blocked.
+func TestAnUnreadableBlockAdmitsNobody(t *testing.T) {
+	s, _ := newTestServer(t, nil, nil)
+	s.store = failingBlocks{s.store}
+	if err := s.admitAccount(t.Context(), ext.Identity{Issuer: "https://fixtures.test", ExternalSubject: "ana@example.test"}); err == nil || strings.Contains(err.Error(), "unavailable") {
+		t.Errorf("admitted, or told the store's error: %v", err)
+	}
+}
+
+// What stays open follows the person: the owner of the token it was opened
+// with, and through a store that does not answer for a while.
+func TestWhatStaysOpenFollowsThePerson(t *testing.T) {
+	s, cr := newTestServer(t, nil, nil)
+	s.accessCheck, s.authz.TTL = 5*time.Millisecond, time.Nanosecond
+	const ana = "ana@example.test"
+	if _, err := s.store.PutMembership(t.Context(), store.DefaultWorkspace, ana, store.WorkspaceRoleOwner); err != nil {
+		t.Fatal(err)
+	}
+	owner, err := principalFixtureIdentity(s, t.Context(), store.RealmWorkspace, store.DefaultWorkspace, ext.Identity{Email: ana, Provider: "local"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	open := func() (context.Context, func() bool) {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest("GET", "/", nil)
+		ext.SetIdentity(c, ext.Identity{Subject: "token:1", Provider: "api-token"})
+		c.Set(tokenOwnerKey, owner)
+		ctx, ended, stop := s.whileAdmitted(c, t.Context())
+		t.Cleanup(stop)
+		return ctx, ended
+	}
+
+	good := s.authz.Store
+	s.authz.Store = failingBlocks{good}
+	ctx, ended := open()
+	select {
+	case <-ctx.Done():
+		t.Fatalf("a store that does not answer ended it (%v)", ended())
+	case <-time.After(60 * time.Millisecond):
+	}
+
+	s2, _ := newTestServerOn(t, good, cr, nil, s.kube)
+	s2.accessCheck, s2.authz.TTL = s.accessCheck, s.authz.TTL
+	s = s2
+	ctx, ended = open()
+	if _, _, err := s.deps().BlockAccount(t.Context(), store.AccountBlock{Account: fixtureAccount(ana)}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-ctx.Done():
+		if !ended() {
+			t.Errorf("ended by something else: %v", context.Cause(ctx))
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("what the blocked person's token opened is still open")
+	}
+}
+
+// An operator does not lock themselves out.
+func TestNobodyBlocksThemselves(t *testing.T) {
+	s, _ := newTestServer(t, nil, nil)
+	for who, want := range map[string]int{"op@example.test": http.StatusBadRequest, "ana@example.test": http.StatusCreated} {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest("POST", "/api/cluster/account-blocks", strings.NewReader(`{"issuer":"https://fixtures.test","subject":"`+who+`","reason":"x"}`))
+		ext.SetIdentity(c, ext.Identity{Issuer: "https://fixtures.test", ExternalSubject: "op@example.test", Subject: "p1", Email: "op@example.test", Provider: "local"})
+		s.blockAccount(c)
+		if rec.Code != want {
+			t.Errorf("%s: %d %s", who, rec.Code, rec.Body)
+		}
 	}
 }
