@@ -141,6 +141,7 @@ const (
 	VarFSSMountTarget   = "SHPYRD_FSS_MOUNT_TARGET"  // OCI File Storage mount target OCID behind shared volumes ("" = no shared volumes)
 	VarFSSAD            = "SHPYRD_FSS_AD"            // availability domain of the shared volumes' file systems (OCI)
 	VarEFSID            = "SHPYRD_EFS_ID"            // EFS file system behind shared volumes ("" = no shared volumes) (AWS)
+	VarPodCIDR          = "SHPYRD_POD_CIDR"          // the pods' range, by which network policies tell pods from the rest ("" = unknown)
 	// Node pools (RFC-0077): values of the shpyrd.io/pool label ("" = no such pool).
 	VarAppsPool     = "SHPYRD_APPS_POOL"     // apps, builds, one-off runs
 	VarPlatformPool = "SHPYRD_PLATFORM_POOL" // platform components

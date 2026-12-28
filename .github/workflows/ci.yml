@@ -508,6 +508,18 @@ jobs:
             sleep 5
           done
           grep -q "Hello from a workspace package" /tmp/monorepo.html
+      - name: The platform's own services refuse a project
+        if: matrix.suite == 'apps'
+        run: |
+          set -euo pipefail
+          k() { kubectl --context kind-ci "$@"; }
+          NS=$(k get ns -l shpyrd.io/project=hello-world -o jsonpath='{.items[0].metadata.name}')
+          URL=http://monitoring-prometheus.monitoring.svc.cluster.local:9090/-/ready
+          asks() { k -n "$1" run "asks-$RANDOM" --image=docker.io/library/busybox:1.37.0 --restart=Never --rm -i --quiet --command -- sh -c "wget -q -T 10 -O /dev/null '$URL' && echo answered || echo refused"; }
+          # The platform first: a Prometheus that is down refuses everybody.
+          PLATFORM=$(asks default); PROJECT=$(asks "$NS")
+          echo "Prometheus: the platform is $PLATFORM, a project is $PROJECT"
+          [ "$PLATFORM" = answered ] && [ "$PROJECT" = refused ]
       - name: Scale, logs, volumes, roles
         if: matrix.suite == 'apps'
         run: |
