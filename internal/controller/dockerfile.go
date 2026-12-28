@@ -293,7 +293,7 @@ func JobFailureMessage(j *batchv1.Job) string {
 const buildDeadline = 30 * time.Minute
 
 // buildDeadlineMessage is what a build stopped at the deadline says.
-var buildDeadlineMessage = fmt.Sprintf("The build did not finish within %d minutes, any wait for a machine included, and was stopped. Deploy again if it had to wait, or make it faster: fewer or lighter steps, a multi-stage Dockerfile. %s", int(buildDeadline.Minutes()), buildLogHint)
+var buildDeadlineMessage = fmt.Sprintf("The build did not finish within %d minutes and was stopped. A wait for a machine counts: deploy again if there was one, or make the build faster: fewer or lighter steps, a multi-stage Dockerfile. %s", int(buildDeadline.Minutes()), buildLogHint)
 
 // reconcileSupersededBuilds preserves completed outcomes and stops older pending
 // or active builds. Suspended Jobs retain their history without consuming quota.
