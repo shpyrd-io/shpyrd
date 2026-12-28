@@ -137,6 +137,11 @@ vars:
   SHPYRD_PLATFORM_POOL: platform
   SHPYRD_APPS_POOL: ""
   SHPYRD_BUILD_POOL: ""
+  # The build pool for the cluster autoscaler, "" to keep its size
+  # (shpyrd-spec-013); 1 to 3 nodes unless set.
+  SHPYRD_BUILD_NODE_POOL_ID: ""
+  SHPYRD_BUILD_NODE_MIN_COUNT: ""
+  SHPYRD_BUILD_NODE_MAX_COUNT: ""
   SHPYRD_DATA_POOL: ""
   # The Kubernetes `cluster export` renders the charts for: the version
   # contrib/oci/terraform creates. cluster init uses the cluster's own.

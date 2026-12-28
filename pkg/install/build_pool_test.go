@@ -40,6 +40,24 @@ func TestInitChecksTheBuildPool(t *testing.T) {
 	}
 }
 
+// What sizes the build pool is remembered with its name: a later run that
+// says neither keeps both.
+func TestTheBuildPoolIsRecordedWhole(t *testing.T) {
+	set := map[string]string{VarBuildPool: "builds", VarBuildNodePoolID: "builds-id", VarBuildNodeMinCount: "2", VarBuildNodeMaxCount: "6"}
+	for _, profile := range []string{"aws", "oci"} {
+		eng, err := New(nil, Options{Profile: profile, Vars: mergeVars(map[string]string{VarDomain: "example.com"}, set), Reporter: &quiet{}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := eng.overrides()
+		for k, v := range set {
+			if got[k] != v {
+				t.Errorf("%s: %s recorded as %q", profile, k, got[k])
+			}
+		}
+	}
+}
+
 // kept is a node that takes only the pods that name the pool.
 func kept(n *corev1.Node, pool string) *corev1.Node {
 	n.Spec.Taints = []corev1.Taint{{Key: PoolLabel, Value: pool, Effect: corev1.TaintEffectNoSchedule}}

@@ -28,8 +28,9 @@ value of the nodes' `shpyrd.io/pool` label.
 Buildpack builds, release commands and one-off runs stay on the apps pool:
 they run under the same restrictions as an instance.
 
-Nothing else runs on the build pool but the DaemonSets, one pod of each on
-every node. Its nodes carry the pool's label as a taint too
+Nothing else runs on the build pool but the DaemonSets that tolerate every
+taint (the network, the disks, the registry's certificate, the node
+figures). Its nodes carry the pool's label as a taint too
 (`shpyrd.io/pool=<pool>:NoSchedule`), and only a Dockerfile build tolerates
 it: a pod that asks for no pool in particular stays off them.
 
