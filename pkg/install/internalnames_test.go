@@ -2,12 +2,15 @@ package install
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	kubefake "k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/shpyrd-io/shpyrd/pkg/kube"
 )
@@ -94,5 +97,95 @@ func TestInternalNamesHookWritesCoreDNS(t *testing.T) {
 	}
 	if len(rep.steps) != 1 || !strings.Contains(rep.steps[0], "no coredns ConfigMap") || !strings.Contains(rep.steps[0], "10.96.0.9") {
 		t.Errorf("steps = %v", rep.steps)
+	}
+}
+
+// A provider's Corefile, which it puts back as it was whenever it likes,
+// imports the server blocks of coredns-custom: the zone goes there.
+func TestInternalNamesGoWhereTheProviderLeavesThem(t *testing.T) {
+	const other = "example.org:53 {\n    forward . 10.0.0.53\n}\n"
+	for name, line := range map[string]string{"relative": "import custom/*.server", "absolute": "import /etc/coredns/custom/*.server"} {
+		t.Run(name, func(t *testing.T) {
+			provided := kindCorefile + line + "\n"
+			for _, tc := range []struct {
+				name     string
+				corefile string
+				custom   *corev1.ConfigMap
+			}{
+				{"no custom ConfigMap", provided, nil},
+				{"an empty one", provided, &corev1.ConfigMap{}},
+				{"one with the operator's own zone", provided, &corev1.ConfigMap{Data: map[string]string{"example.server": other}}},
+				{"the block of an earlier version in the Corefile", WithInternalNames(provided, "10.96.0.9"), nil},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					ctx := context.Background()
+					cs := kubefake.NewSimpleClientset(
+						&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "coredns", Namespace: "kube-system"}, Data: map[string]string{"Corefile": tc.corefile}},
+						&corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "ingress-nginx-controller", Namespace: "ingress-nginx"}, Spec: corev1.ServiceSpec{ClusterIP: "10.96.0.9"}},
+					)
+					if tc.custom != nil {
+						cm := tc.custom.DeepCopy()
+						cm.Name, cm.Namespace = "coredns-custom", "kube-system"
+						if err := cs.Tracker().Add(cm); err != nil {
+							t.Fatal(err)
+						}
+					}
+					rep := &stepReporter{}
+					e := &Engine{kube: &kube.Client{Kube: cs}, rep: rep}
+					if err := internalNamesDNSHook(ctx, e, &Component{Name: "shpyrd"}); err != nil {
+						t.Fatal(err)
+					}
+					cm, _ := cs.CoreV1().ConfigMaps("kube-system").Get(ctx, "coredns", metav1.GetOptions{})
+					if cm.Data["Corefile"] != provided {
+						t.Errorf("the provider's Corefile, without our block:\n%s", cm.Data["Corefile"])
+					}
+					custom, err := cs.CoreV1().ConfigMaps("kube-system").Get(ctx, "coredns-custom", metav1.GetOptions{})
+					if err != nil {
+						t.Fatal(err)
+					}
+					if block := custom.Data["shpyrd-internal-names.server"]; strings.Count(block, "internal:53 {") != 1 || !strings.Contains(block, "IN A 10.96.0.9") {
+						t.Errorf("the zone's block:\n%s", block)
+					}
+					if tc.custom != nil && tc.custom.Data["example.server"] != custom.Data["example.server"] {
+						t.Error("the operator's own zone must stay")
+					}
+					if len(rep.steps) != 1 {
+						t.Errorf("steps = %v", rep.steps)
+					}
+					// The provider writes its Corefile again: nothing is lost,
+					// and a second apply has nothing to do.
+					before := len(cs.Actions())
+					if err := internalNamesDNSHook(ctx, e, &Component{Name: "shpyrd"}); err != nil {
+						t.Fatal(err)
+					}
+					for _, a := range cs.Actions()[before:] {
+						if a.GetVerb() != "get" {
+							t.Errorf("a second apply wrote: %s %s", a.GetVerb(), a.GetResource().Resource)
+						}
+					}
+				})
+			}
+		})
+	}
+}
+
+// If the custom file cannot be written, the zone is in neither place, never
+// in both: CoreDNS would not start.
+func TestInternalNamesAreNeverInBothPlaces(t *testing.T) {
+	ctx := context.Background()
+	cs := kubefake.NewSimpleClientset(
+		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "coredns", Namespace: "kube-system"}, Data: map[string]string{"Corefile": WithInternalNames(kindCorefile+"import custom/*.server\n", "10.96.0.9")}},
+		&corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "ingress-nginx-controller", Namespace: "ingress-nginx"}, Spec: corev1.ServiceSpec{ClusterIP: "10.96.0.9"}},
+	)
+	cs.PrependReactor("create", "configmaps", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, errors.New("no")
+	})
+	e := &Engine{kube: &kube.Client{Kube: cs}, rep: &stepReporter{}}
+	if err := internalNamesDNSHook(ctx, e, &Component{Name: "shpyrd"}); err == nil {
+		t.Fatal("the apply must fail")
+	}
+	cm, _ := cs.CoreV1().ConfigMaps("kube-system").Get(ctx, "coredns", metav1.GetOptions{})
+	if strings.Contains(cm.Data["Corefile"], "internal:53") {
+		t.Errorf("Corefile:\n%s", cm.Data["Corefile"])
 	}
 }
