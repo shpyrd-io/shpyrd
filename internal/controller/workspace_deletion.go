@@ -53,9 +53,38 @@ const deletionRetry = 30 * time.Second
 // act in days.
 const activityRefreshEvery = 6 * time.Hour
 
+// lastReleaseByPerson is when a person last gave the app a release: the
+// newest release that is not a rebuild. A rebuild gives the source of the
+// release before it a new image and changes nothing else. The platform
+// makes one in every app each time it moves the buildpacks (the weekly
+// buildpacks-refresh, deploy/components/kpack/base/refresh.yaml), and
+// counting those kept every workspace with an app active for ever. A
+// person who asks for a rebuild is seen asking, by the session or the
+// token used, which the store counts. The oldest release kept has nothing
+// before it to compare with, and counts.
+func lastReleaseByPerson(rels []shpyrdv1.Release) time.Time {
+	var latest time.Time
+	for i := range rels {
+		if i > 0 && isRebuild(&rels[i-1], &rels[i]) {
+			continue
+		}
+		if rels[i].CreatedAt.Time.After(latest) {
+			latest = rels[i].CreatedAt.Time
+		}
+	}
+	return latest
+}
+
+// isRebuild says whether cur only gave the source of prev a new image:
+// the same source, the same config, no rollback.
+func isRebuild(prev, cur *shpyrdv1.Release) bool {
+	return cur.Image != prev.Image && cur.RollbackTo == 0 &&
+		cur.Source != "" && cur.Source == prev.Source && cur.ConfigHash == prev.ConfigHash
+}
+
 // refreshActivity records each live workspace's last activity: what the
 // store knows (people seen, tokens used, projects woken) and the last
-// deploy of any of its apps, once per activityRefreshEvery.
+// release a person gave any of its apps, once per activityRefreshEvery.
 func (r *WorkspaceReconciler) refreshActivity(ctx context.Context, all []store.Workspace) {
 	if time.Since(r.activityAt) < activityRefreshEvery {
 		return
@@ -70,12 +99,7 @@ func (r *WorkspaceReconciler) refreshActivity(ctx context.Context, all []store.W
 	lastDeploy := map[string]time.Time{} // by workspace slug and by short id
 	for i := range apps.Items {
 		a := &apps.Items[i]
-		var latest time.Time
-		for _, rel := range a.Status.Releases {
-			if rel.CreatedAt.Time.After(latest) {
-				latest = rel.CreatedAt.Time
-			}
-		}
+		latest := lastReleaseByPerson(a.Status.Releases)
 		for _, key := range []string{a.Labels[shpyrdv1.LabelWorkspace], a.Labels[shpyrdv1.LabelWorkspaceID]} {
 			if key != "" && latest.After(lastDeploy[key]) {
 				lastDeploy[key] = latest
